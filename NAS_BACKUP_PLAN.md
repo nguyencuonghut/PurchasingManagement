@@ -24,7 +24,8 @@
 | Scheduler | Cron `schedule:run` chạy mỗi phút (log "Auto backup command started" mỗi phút) |
 | PHP | User `www-data`. CLI: `memory_limit=-1`, `max_execution_time=0` (CLI luôn báo 0). Web: `memory_limit=128M`. `disable_functions` rỗng |
 | Tài khoản DB của app | `root` (nên dùng user riêng chỉ-đọc cho việc dump, xem Slice 1) |
-| Chưa biết | Distro VPS, có `rrsync`/`zip`/`unzip` không, MySQL hay MariaDB và phiên bản, `config:cache`, `APP_TIMEZONE`, web server (không thấy cấu hình ở `/etc/php/*/fpm` và `/etc/nginx`) |
+| Hạ tầng VPS | Ubuntu 24.04.3 LTS; **Apache2** (không phải nginx) + **MariaDB 10.11.13** (không phải MySQL) + Supervisor. `config:cache` **không** bật. `APP_TIMEZONE=Asia/Ho_Chi_Minh`. Có `rrsync`, `unzip` và `curl`; **chưa có `zip`**. Mọi bảng đều InnoDB. SMTP của app: `mail.honghafeed.com.vn:587` (STARTTLS), người gửi `no-reply@honghafeed.com.vn` |
+| Chưa biết | Toàn bộ phía NAS (khối lệnh kiểm tra NAS đã lỡ chạy trên VPS), giới hạn thời gian của PHP web (ba lần chết đều cách lúc bắt đầu request khoảng 90 giây) |
 
 ### 0.1. Việc làm ngay (trước mọi slice)
 
@@ -127,7 +128,7 @@ Dung lượng: mỗi bản khoảng 1 MB (DB 5,3 MB, zip nén). VPS giữ khoả
 
 | Sự cố | Ai phát hiện | Cách báo |
 |---|---|---|
-| `mysqldump` lỗi, đĩa VPS thiếu, dump cụt, zip hỏng | `db-backup.sh` trên VPS | Mail ngay từ VPS (không phụ thuộc app) |
+| `mysqldump` lỗi, đĩa VPS thiếu, dump cụt, zip hỏng | `db-backup.sh` trên VPS | Mail ngay từ VPS bằng `curl` qua SMTP trong `.env` (không phụ thuộc PHP/Laravel) |
 | Không có bản dump mới quá 3 giờ | `watchdog.sh` trên VPS | Mail (tối đa 1 mail mỗi 6 giờ mỗi loại) |
 | **NAS ngừng kéo** (tắt, treo, mất mạng, hỏng SMTP của DSM) | `watchdog.sh` trên VPS, nhờ heartbeat | Mail nếu quá 3 giờ không có kết nối |
 | Bản trên NAS hỏng, hoặc `database.sql` cụt dù sha256 khớp | `pull-backup.sh` trên NAS | Cách ly bản đó, script thoát mã 1, DSM gửi mail |
@@ -142,11 +143,16 @@ Mỗi slice đứng độc lập và kiểm chứng được. Slice 0 đến 3 *
 
 ### Slice 0: Dữ kiện còn thiếu (không code, khoảng 15 phút)
 
-Phần lớn đã điền ở mục 9. Còn lại, chạy trên VPS và NAS:
+Phía VPS đã xong (mục 9). Còn lại:
 
-- [ ] VPS: distro, `which rrsync zip unzip mysqldump msmtp mail`, `mysql --version` (MySQL hay MariaDB, phiên bản), `config:cache` có bật không, `APP_TIMEZONE`, web server nào đang phục vụ.
+- [x] VPS: distro, `rrsync`/`zip`/`unzip`, phiên bản DB, `config:cache`, `APP_TIMEZONE`, web server, engine các bảng (xem mục 9).
 - [ ] VPS: `sudo -u www-data` ghi được vào `/var/backups/purchasing/ready/` không (chỉ cần nếu sau này app ghi vào đó), và user `nasbackup` (sẽ tạo) đọc được `storage/app/public` không (`namei -l` theo từng cấp thư mục).
-- [ ] NAS: `bash --version` (cần bản 4 trở lên vì script dùng mảng kết hợp), `rsync --version`, có `unzip` không (không có thì script chỉ kiểm sha256, mất bước kiểm nội dung zip), `stat -c`, cổng SMTP đã cấu hình trong DSM Notification chưa, DSM có Snapshot Replication chưa.
+- [x] NAS (xem mục 9): DSM 7.1.1-42962 update 9, bash 4.4.23, **rsync 3.1.2 (cũ)**, **không có `unzip`** (có `python3`), có `stat`, `timeout`, `flock`.
+- [x] NAS: `stat -c %Y` ra đúng một con số, `timeout 2 sleep 5` thoát mã `124`, Python 3.8.12 (đã kiểm 2026-11-04).
+- [x] NAS: `df -P /volume1 | tail -1` ra `/dev/mapper/cachedev_0 11220937608 4976085148 6244852460 45% /volume1` (đúng định dạng, cột 5 là `45%`; còn trống khoảng 6,2 TB); `mkdir /tmp/x && rmdir /tmp/x` chạy không lỗi (đã kiểm 2026-11-04).
+- [x] NAS (giao diện DSM): SMTP trong Notification đã cấu hình và **gửi thử thành công**; **Snapshot Replication đã cài, chưa cấu hình** (cấu hình sau khi tạo shared folder `purchasing-backup` ở Slice 1).
+- [x] NAS: `/volume1` là **Btrfs** (`type btrfs`, có `synoacl`, `ssd`; đã kiểm 2026-11-04), nên shared folder tạo trên đó chụp snapshot được.
+- [ ] NAS (giao diện DSM): gói MariaDB có cài không và phiên bản nào (chỉ cần cho restore drill, Slice 2).
 - [ ] NAS: Task Scheduler có chạy được bằng user DSM riêng (không phải root) không.
 
 **Xong khi:** mục 9 đã điền đủ.
@@ -156,8 +162,8 @@ Phần lớn đã điền ở mục 9. Còn lại, chạy trên VPS và NAS:
 Mục tiêu: có backup **đầy đủ và có giá trị bảo vệ thật** trong vài ngày, trước khi đụng tới uploads hay app.
 
 VPS:
-- [ ] MySQL: tạo user `backup@localhost` với quyền tối thiểu (xem Phụ lục A), file `/root/.my-backup.cnf` quyền `600`. Không dùng `root` của app và không đặt mật khẩu trên dòng lệnh.
-- [ ] Cài `zip`, `unzip` và một công cụ gửi mail độc lập với app (ví dụ `msmtp` dùng cùng SMTP với `MAIL_*` trong `.env`), rồi sửa `notify.sh` cho đúng.
+- [ ] MariaDB: tạo user `backup@localhost` với quyền tối thiểu (xem Phụ lục A), file `/root/.my-backup.cnf` quyền `600`. Không dùng `root` của app và không đặt mật khẩu trên dòng lệnh.
+- [ ] Cài `zip` (`apt install zip`; `unzip` và `curl` đã có). **Không cần cài công cụ gửi mail**: `notify.sh` dùng `curl` và đọc `MAIL_*` trực tiếp từ `.env` (cùng một nơi lưu mật khẩu SMTP, không nhân đôi). Tạo `notify.conf` cạnh script với `ALERT_TO=...` rồi chạy tay `notify.sh "thử" "nội dung"` để chắc nhận được mail thật (kiểm cả hộp thư rác).
 - [ ] Tạo user `nasbackup` **có shell `/bin/sh`** (không phải `nologin`, vì sshd chạy `command=` qua shell của user), home và `~/.ssh` do `root` sở hữu để user không sửa được `authorized_keys`. Phụ lục A.
 - [ ] Cài `db-backup.sh`, `watchdog.sh`, `prune.sh`, `notify.sh`, `nas-pull-wrapper`; thư mục `ready/` quyền `2750 root:nasbackup`; thư mục heartbeat `/var/lib/nasbackup-hb`.
 - [ ] `authorized_keys` của `nasbackup`: **chỉ key `db`** trong slice này (key `up` thêm ở Slice 3).
@@ -165,7 +171,7 @@ VPS:
 
 NAS:
 - [ ] Tạo shared folder `purchasing-backup`, **đặt quota** cho nó; tạo key `id_db`; `ssh` tay một lần để lưu host key vào đúng `known_hosts` của script (`-o UserKnownHostsFile=$KEYDIR/known_hosts`). Thư mục key đặt **ngoài** shared folder, quyền `700`, key `600`.
-- [ ] Cài `pull-backup.sh` và `prune.sh`. Task Scheduler chạy mỗi giờ (phút 15, sau khi VPS dump xong): `PULL_UPLOADS=0 VPS=nasbackup@IP_VPS KEYDIR=/volume1/scripts/.ssh timeout 3h /bin/bash /volume1/scripts/pull-backup.sh`. Bật gửi mail khi script thoát bất thường. Phụ lục A.
+- [ ] Cài `pull-backup.sh` và `prune.sh`. **Lần chạy đầu chạy tay với `rsync -v`**: NAS có rsync 3.1.2, VPS có rrsync 3.2.7, chưa từng thử cặp này; nếu rrsync từ chối option nào thì xem thông báo và bỏ option đó. Task Scheduler chạy mỗi giờ (phút 15, sau khi VPS dump xong): `PULL_UPLOADS=0 VPS=nasbackup@IP_VPS KEYDIR=/volume1/scripts/.ssh timeout 10800 /bin/bash /volume1/scripts/pull-backup.sh`. Bật gửi mail khi script thoát bất thường. Phụ lục A.
 - [ ] Btrfs snapshot hằng ngày, giữ khoảng 30 ngày, cho shared folder.
 
 **Xong khi:** một ngày chạy trọn vẹn không cần can thiệp, NAS có đủ bản DB theo giờ, và các **bài kiểm tra lỗi** sau đều cho kết quả đúng (những mục đánh dấu ✓ đã được kiểm chứng cục bộ ở phụ lục, nhưng vẫn phải thử lại trên máy thật):
@@ -175,12 +181,13 @@ NAS:
 - (d) Sửa một byte trong zip trên VPS trước khi NAS kéo: NAS cách ly bản đó và báo lỗi, lần sau không kéo lại. ✓
 - (e) Ngắt mạng giữa lúc kéo: không có file cụt mang tên cuối, lần sau kéo tiếp được. ✓
 - (f) NAS tắt 1 ngày rồi bật lại: tự bù các bản còn trên VPS (xem giới hạn ở mục 3.2).
+- (g) Chạy tay `notify.sh` trên VPS: nhận được mail thật từ `mail.honghafeed.com.vn` (đã thử với SMTP giả; máy chủ thật có thể khác về chứng chỉ hoặc cơ chế xác thực).
 
 ### Slice 2: Restore drill và runbook
 
 Mục tiêu: chứng minh bản backup khôi phục được, và đo thời gian thật. Làm ngay sau Slice 1.
 
-- [ ] Import `database.sql` từ bản trên NAS vào một DB tạm **cùng loại và cùng major version với production** (dump MySQL 8 có thể không nhập được vào MariaDB của DSM vì collation `utf8mb4_0900_ai_ci`). So sánh số dòng các bảng chính với production. Lưu ý bảng `sessions`, `cache`, `jobs`, `failed_jobs` nằm trong dump: **đừng chạy queue worker trên DB tạm**, nếu không các job cũ sẽ gửi lại mail.
+- [ ] Import `database.sql` từ bản trên NAS vào một DB tạm **cùng loại và cùng major version với production, tức MariaDB 10.11** (gói MariaDB của DSM 7.1 có thể là bản thấp hơn; nếu vậy dùng container MariaDB 10.11 trên NAS, hoặc dựng tạm trên máy khác). So sánh số dòng các bảng chính với production. Lưu ý bảng `sessions`, `cache`, `jobs`, `failed_jobs` nằm trong dump: **đừng chạy queue worker trên DB tạm**, nếu không các job cũ sẽ gửi lại mail.
 - [ ] Giải nén `.env` và kiểm tra khớp với `.env` đang chạy.
 - [ ] Viết `docs/NAS_BACKUP_RESTORE.md` (thư mục `docs/` chưa có): từng bước khôi phục từ NAS và từ ổ cứng rời, thời gian ước tính, và cách xử lý khi **dựng lại sang VPS mới**: cài OS, nginx, PHP, composer, cron `schedule:run`, queue worker, `.env`, APP_KEY, phân quyền, `storage:link`; host key SSH của VPS mới sẽ làm `StrictHostKeyChecking=yes` thất bại cho tới khi cập nhật `known_hosts` trên NAS (cảnh báo sẽ nổ, đúng chỗ, nhưng runbook phải nhắc).
 - [ ] Xác định chiều đẩy uploads từ NAS lên VPS mới, vì key hiện tại chỉ-đọc và NAS nằm sau tường lửa.
@@ -244,7 +251,7 @@ Danh sách lỗi đã xác nhận trong code hiện tại:
 
 - [ ] Hyper Backup sang NAS thứ hai để đỡ phụ thuộc thao tác tay copy ổ cứng.
 - [ ] Btrfs scrub hằng tháng; restore tự động hằng tháng vào MySQL/MariaDB dùng một lần (container) cùng major version với production, rồi so số dòng.
-- [ ] Nâng DSM lên 7.2.x (kiểm tra tương thích DS918+); immutable snapshot theo tôi nhớ chỉ có từ 7.2, cần kiểm tra.
+- [ ] Nâng DSM lên 7.2.x (kiểm tra tương thích DS918+): rsync trên DSM 7.1.1 chỉ là 3.1.2 (cũ, xem mục 5); immutable snapshot theo tôi nhớ chỉ có từ 7.2, cần kiểm tra.
 - [ ] Xóa hẳn code Google Drive.
 
 ## 5. Rủi ro
@@ -255,24 +262,27 @@ Danh sách lỗi đã xác nhận trong code hiện tại:
 | NAS tắt quá 48 giờ nên mất các bản theo giờ ở giữa | Vẫn còn bản cuối mỗi ngày trong 14 ngày trên VPS; VPS tự cảnh báo sau 3 giờ không có kết nối |
 | DB và uploads chụp ở hai thời điểm khác nhau | Chấp nhận lệch vài file; NAS kéo uploads ngay sau khi kéo DB |
 | **Mất ổ cứng rời hoặc NAS bị xâm nhập: lộ toàn bộ dữ liệu và `.env`** | **Rủi ro đã chấp nhận (mục 1).** Quy trình ứng phó: đổi mật khẩu DB, APP_KEY, mật khẩu mail. Giữ quyền thư mục NAS chặt, chỉ admin truy cập |
+| **rsync 3.1.2 trên NAS đã cũ**: NAS là phía rsync client nhận dữ liệu từ VPS, nên nếu VPS bị chiếm thì lỗi bảo mật của rsync client cũ là đường tấn công vào NAS (theo trí nhớ, nhóm lỗi CVE-2024-12084 đến 12088 công bố đầu 2025 được vá ở rsync 3.4.0; cần đối chiếu thông báo của Synology cho DSM 7.1.1) | Cập nhật DSM lên bản mới nhất còn hỗ trợ DS918+ (Slice 6, nên làm sớm); không chạy script bằng root nếu được; giữ SSH key của NAS đúng quyền |
 | VPS bị chiếm có thể làm đầy NAS hoặc gài file lạ | Quota shared folder; rsync không theo symlink, không áp quyền/chủ sở hữu từ VPS; cảnh báo NAS đầy 85% |
 | Hỏng ngầm trên đĩa NAS | Kiểm lại sha256 mỗi ngày; Btrfs scrub hằng tháng (Slice 6) |
 | `rrsync` không có hoặc khác đường dẫn theo distro | Slice 0 kiểm tra; dự phòng là script `command=` tự viết (wrapper ở Phụ lục A đã gọi `rrsync` bằng đường dẫn tuyệt đối) |
+| **Mọi cảnh báo phụ thuộc một máy chủ mail** (`mail.honghafeed.com.vn`): cảnh báo của VPS đi qua nó, và cảnh báo của NAS cũng cần SMTP (có thể cùng máy chủ). Máy chủ mail sập thì không ai biết backup hỏng | `notify.sh` luôn ghi thêm vào syslog của VPS (`logger`); trang backup trong app hiện heartbeat và bản mới nhất (Slice 4); cân nhắc kênh thứ hai (ví dụ nhắn tin) về sau |
 | `fail2ban` trên VPS cấm IP văn phòng nếu NAS đăng nhập sai nhiều lần, có thể khóa luôn người vận hành | Kiểm tra cấu hình `fail2ban`; cân nhắc whitelist IP văn phòng |
-| DB mất đồng bộ nếu bảng không dùng InnoDB (`--single-transaction` chỉ nhất quán với InnoDB) | Slice 0: kiểm engine của các bảng |
+| DB mất đồng bộ nếu bảng không dùng InnoDB (`--single-transaction` chỉ nhất quán với InnoDB) | Đã kiểm 2026-11-04: mọi bảng đều InnoDB. Kiểm lại nếu thêm bảng mới bằng engine khác |
 | Chuỗi ổ cứng rời phụ thuộc người | Slice 6: Hyper Backup sang NAS thứ hai |
 | Bản DB zip chứa `.env`, nên 48 bản trên VPS đều chứa bí mật | Quyền thư mục `2750`, file `640`; chấp nhận theo quyết định 7 |
 
 ## 6. Phụ lục A: cài đặt (chưa chạy thử trên máy thật, cần chỉnh theo máy thật)
 
-**MySQL: user chỉ-đọc cho việc dump** (chạy bằng quyền admin; tên DB lấy từ `.env`):
+**MariaDB 10.11: user chỉ-đọc cho việc dump** (chạy bằng quyền admin; tên DB lấy từ `.env`):
 
 ```sql
 CREATE USER 'backup'@'localhost' IDENTIFIED BY '<mật-khẩu-mạnh>';
 GRANT SELECT, SHOW VIEW, TRIGGER, LOCK TABLES, EVENT ON purchasing_management.* TO 'backup'@'localhost';
--- --routines có thể cần thêm SHOW_ROUTINE (MySQL >= 8.0.20) hoặc SELECT trên mysql.proc (MySQL 5.7/MariaDB).
--- Nếu mysqldump báo thiếu quyền PROCESS thì giữ --no-tablespaces (đã có sẵn trong DUMP_OPTS);
--- nếu báo option không hợp lệ (MariaDB), đặt DUMP_OPTS bỏ --no-tablespaces.
+-- --routines có thể cần thêm quyền đọc mysql.proc; nếu mysqldump báo thiếu quyền khi dump routines
+-- thì cấp thêm đúng theo thông báo lỗi (chưa thử trên MariaDB 10.11 thật).
+-- DUMP_OPTS mặc định có --no-tablespaces (để khỏi cần quyền PROCESS). Nếu mysqldump của MariaDB
+-- báo option không hợp lệ, đặt biến DUMP_OPTS bỏ --no-tablespaces.
 ```
 
 `/root/.my-backup.cnf` (quyền `600`):
@@ -296,6 +306,11 @@ install -d -m 755 -o nasbackup -g nasbackup /var/lib/nasbackup-hb
 install -d -m 755 /usr/local/lib/purchasing-backup
 install -m 755 db-backup.sh watchdog.sh prune.sh notify.sh /usr/local/lib/purchasing-backup/
 install -m 755 nas-pull-wrapper /usr/local/sbin/nas-pull-wrapper
+
+# Người nhận cảnh báo (thay bằng địa chỉ thật). notify.sh tự đọc SMTP từ .env của app, nên không cần cài công cụ mail.
+echo 'ALERT_TO="nguoi-van-hanh@honghafeed.com.vn"' > /usr/local/lib/purchasing-backup/notify.conf
+chmod 600 /usr/local/lib/purchasing-backup/notify.conf
+/usr/local/lib/purchasing-backup/notify.sh "Thử cảnh báo" "Nếu nhận được thư này thì notify.sh hoạt động"
 ```
 
 `/home/nasbackup/.ssh/authorized_keys` (thuộc `root`, quyền `644`; Slice 1 chỉ dòng `db`, Slice 3 thêm dòng `up`):
@@ -317,22 +332,23 @@ Kiểm tra từ NAS: `ssh -i <key> -o UserKnownHostsFile=<known_hosts> nasbackup
 **NAS: Task Scheduler** (User-defined script, mỗi giờ lúc phút 15, bật "gửi chi tiết chạy qua email" khi script thoát bất thường; cần cấu hình SMTP trong DSM Notification):
 
 ```
-PULL_UPLOADS=0 VPS=nasbackup@IP_VPS KEYDIR=/volume1/scripts/.ssh timeout 3h /bin/bash /volume1/scripts/pull-backup.sh
+PULL_UPLOADS=0 VPS=nasbackup@IP_VPS KEYDIR=/volume1/scripts/.ssh timeout 10800 /bin/bash /volume1/scripts/pull-backup.sh
 ```
 
 Nếu Task Scheduler cho chọn user, ưu tiên một user DSM riêng (không phải root) sở hữu shared folder `purchasing-backup`.
 
 ## 7. Phụ lục B: script đã chạy thử cục bộ
 
-**Đã kiểm chứng (68 kiểm tra, tất cả đạt):** 22 kiểm tra đơn vị (script dump VPS và hàm retention), 38 kiểm tra tích hợp (script NAS chạy qua **sshd thật** với `command=` là wrapper, `rrsync -ro` thật, `restrict`), 8 kiểm tra watchdog. Môi trường: rsync 3.5.1, OpenSSH 10.6, bash 5.3; `mysqldump`, `zip` và mail dùng bản giả (stub) trong thử nghiệm.
+**Đã kiểm chứng (94 kiểm tra, tất cả đạt):** 22 kiểm tra đơn vị (script dump VPS và hàm retention), 43 kiểm tra tích hợp (script NAS chạy qua **sshd thật** với `command=` là wrapper, `rrsync -ro` thật, `restrict`), 10 kiểm tra watchdog, 19 kiểm tra `notify.sh` (SMTP giả cục bộ có STARTTLS, TLS ngầm, xác thực). Môi trường: rsync 3.5.1, OpenSSH 10.6, bash 5.3; `mysqldump` và `zip` dùng bản giả (stub); curl 8.22 với SMTP giả bằng Python.
 
 Các kịch bản đã chạy:
 - Dump: thành công (zip + sha256 đúng định dạng, quyền `640`, không còn `.part`); `mysqldump` lỗi giữa chừng; dump thiếu dòng `-- Dump completed`; thiếu đĩa; dump nhỏ bất thường; thiếu `.env`.
 - Retention: 2400 bản theo giờ (100 ngày) cho đúng số bản mong đợi ở cả hai phía; bản chưa xác minh không bị đụng tới; **bất biến "NAS ⊇ VPS" cho kết quả không có bản nào bị kéo lại**.
-- NAS: lần kéo đầu; kéo lại không đổi; xóa và sửa file uploads; key `db` không đẩy được file lên VPS; zip hỏng (sha256 lệch); `.ok` giả do VPS gửi cộng zip rác; zip có sha256 khớp nhưng `database.sql` cụt; zip thiếu `.sha256` quá 60 phút; bản mới nhất quá cũ; mtime ở tương lai; chặn SSH (sai cổng); rsync mã 24 (bình thường) và 23 (lỗi); **ngắt giữa chừng khi kéo zip lớn** (không có file cụt mang tên cuối, không còn rsync mồ côi, lần sau kéo tiếp đúng); hai lần chạy chồng; khóa cũ do PID đã chết; heartbeat không ghi được mà vẫn kéo được; `PULL_UPLOADS=0`; kiểm lại sha256 hằng ngày phát hiện bản hỏng ngầm và kéo lại bản tốt.
-- Watchdog: không báo khi ổn; báo NAS im, dump cũ, thiếu heartbeat, thiếu `.sha256`, thiếu đĩa; chống spam; tự reset khi hết lỗi.
+- NAS: lần kéo đầu; kéo lại không đổi; xóa và sửa file uploads; key `db` không đẩy được file lên VPS; zip hỏng (sha256 lệch); `.ok` giả do VPS gửi cộng zip rác; zip có sha256 khớp nhưng `database.sql` cụt; zip thiếu `.sha256` quá 60 phút; bản mới nhất quá cũ; mtime ở tương lai; chặn SSH (sai cổng); rsync mã 24 (bình thường) và 23 (lỗi); **ngắt giữa chừng khi kéo zip lớn** (không có file cụt mang tên cuối, không còn rsync mồ côi, lần sau kéo tiếp đúng); hai lần chạy chồng; khóa cũ do PID đã chết; heartbeat không ghi được mà vẫn kéo được; `PULL_UPLOADS=0`; kiểm lại sha256 hằng ngày phát hiện bản hỏng ngầm và kéo lại bản tốt; **kiểm nội dung zip bằng `python3` khi NAS không có `unzip`** (zip tốt, `database.sql` cụt, zip hỏng CRC mà sha256 vẫn khớp, không có công cụ nào thì chỉ cảnh báo).
+- Watchdog: không báo khi ổn; báo NAS im, dump cũ, thiếu heartbeat, thiếu `.sha256`, thiếu đĩa; chống spam; tự reset khi hết lỗi; **gửi mail thất bại thì không đánh dấu "đã báo"** nên lần sau thử lại.
+- `notify.sh`: STARTTLS và xác thực (PLAIN/LOGIN); TLS ngầm (`MAIL_ENCRYPTION=ssl`); server không cần xác thực (`MAIL_USERNAME=null`); mật khẩu có `#`, `"`, `\`, khoảng trắng; nhiều người nhận; chủ đề và nội dung tiếng Việt nhiều dòng giải mã đúng; **mật khẩu không xuất hiện trên dòng lệnh của curl**; sai mật khẩu, server không chạy, thiếu `ALERT_TO`, `MAIL_MAILER` không phải smtp, `.env` không tồn tại; đối chứng: server bắt buộc TLS thì gửi không TLS bị từ chối.
 
-**Chưa kiểm chứng (phải thử trên máy thật):** DSM (bash 4.4, busybox, `stat -c`, `unzip`), Task Scheduler và mail của DSM, `mysqldump` và MySQL thật, `zip`/`unzip` thật trên VPS, gửi mail thật, chạy bằng root và hành vi chown/ACL, Btrfs snapshot, rsync/rrsync phiên bản cũ hơn trên DSM và VPS, thời gian kéo uploads 1,8 GB.
+**Chưa kiểm chứng (phải thử trên máy thật):** DSM (`stat -c`, `timeout`, `find`... có thể là busybox; `python3` của DSM), Task Scheduler và mail của DSM, `mysqldump` và MySQL thật, `zip`/`unzip` thật trên VPS, **gửi mail thật qua `mail.honghafeed.com.vn`** (chứng chỉ, xác thực), chạy bằng root và hành vi chown/ACL, Btrfs snapshot, **cặp rsync 3.1.2 (NAS, client) với rrsync 3.2.7 (VPS, server)** (bản đã thử là 3.5.1 cả hai phía; lần chạy đầu trên máy thật hãy chạy tay với `rsync -v` để xem rrsync có từ chối option nào không), thời gian kéo uploads 1,8 GB.
 
 **Hai bug đã bắt được trong lúc thử và đã sửa:** (1) wrapper dùng `: > file` để ghi heartbeat, nhưng `:` là special builtin nên lỗi redirect làm `sh` thoát và chặn luôn backup; đã đổi sang `touch ... || true`. (2) `timeout` chỉ kill script, rsync con vẫn sống tiếp (và chạy chồng với lần kế); đã chạy rsync nền, `wait`, và `trap` tín hiệu dừng.
 
@@ -408,7 +424,7 @@ on_exit() {
   local rc=$?
   [ -n "$work" ] && rm -rf "$work"
   if [ "$rc" -ne 0 ]; then
-    "$NOTIFY" "Dump DB lỗi trên $(hostname)" "vps-db-backup.sh thoát mã $rc lúc $(date '+%F %T'). Xem log của cron."
+    "$NOTIFY" "Dump DB lỗi trên $(hostname)" "db-backup.sh thoát mã $rc lúc $(date '+%F %T'). Xem log của cron."
   fi
 }
 trap on_exit EXIT
@@ -455,13 +471,102 @@ find "$OUT" -maxdepth 1 -name '*.part' -mmin +60 -delete
 prune_tiered "$OUT" .sha256 "$KEEP_HOURLY_MIN" "$KEEP_DAILY_DAYS" 0 3
 ```
 
-### B.3. `notify.sh` (VPS; sửa cho đúng công cụ gửi mail)
+### B.3. `notify.sh` (VPS; gửi mail bằng `curl`, đọc cấu hình SMTP từ `.env` của app)
 
-```sh
-#!/bin/sh
+```bash
+#!/bin/bash
 # notify.sh <chủ đề> <nội dung>
-# Gửi mail cho người vận hành. Sửa dòng dưới cho đúng công cụ gửi mail trên VPS (msmtp, mail...).
-echo "$2" | mail -s "[Purchasing backup] $1" "${MAIL_TO:-admin@example.com}"
+# Gửi mail cảnh báo bằng curl, đọc cấu hình SMTP trực tiếp từ .env của app (MAIL_HOST, MAIL_PORT, MAIL_USERNAME,
+# MAIL_PASSWORD, MAIL_FROM_ADDRESS, MAIL_ENCRYPTION hoặc MAIL_SCHEME). Không cần PHP/Laravel, không cài thêm gói.
+# Người nhận khai báo trong notify.conf cạnh file này, ví dụ:   ALERT_TO="a@honghafeed.com.vn, b@honghafeed.com.vn"
+# Biến tùy chọn: ENV_FILE, NOTIFY_TLS (reqd mặc định | try | none), NOTIFY_CURL_OPTS (ví dụ --cacert file khi dùng chứng chỉ riêng).
+# Hỗ trợ dạng giá trị .env: KEY=abc, KEY="a b", KEY='a b', KEY=abc # ghi chú. Không hỗ trợ nội suy ${VAR}.
+set -uo pipefail
+HERE=$(cd "$(dirname "$0")" && pwd)
+[ -f "$HERE/notify.conf" ] && . "$HERE/notify.conf"
+ENV_FILE=${ENV_FILE:-/var/www/PurchasingManagement/.env}
+ALERT_TO=${ALERT_TO:-}
+NOTIFY_TLS=${NOTIFY_TLS:-reqd}
+NOTIFY_CURL_OPTS=${NOTIFY_CURL_OPTS:-}
+subject=${1:-(không có chủ đề)}
+body=${2:-}
+
+# Luôn ghi lại cục bộ, kể cả khi gửi mail thất bại
+logger -t purchasing-backup -- "$subject: $body" 2> /dev/null || true
+echo "CẢNH BÁO: $subject: $body" >&2
+
+die() { echo "notify.sh: $*" >&2; exit 1; }
+
+env_get() {   # env_get KEY: in giá trị đã bỏ nháy; rỗng nếu không có
+  local line v
+  line=$(grep -m1 -E "^[[:space:]]*(export[[:space:]]+)?$1=" "$ENV_FILE" 2> /dev/null) || return 0
+  v=${line#*=}
+  v=$(printf '%s' "$v" | sed -E 's/^[[:space:]]+//')
+  case $v in
+    \"*) printf '%s' "$v" | sed -E 's/^"(.*)"[[:space:]]*(#.*)?$/\1/; s/\\"/"/g; s/\\\\/\\/g' ;;
+    \'*) printf '%s' "$v" | sed -E "s/^'(.*)'[[:space:]]*(#.*)?\$/\\1/" ;;
+    *)   printf '%s' "$v" | sed -E 's/[[:space:]]+#.*$//; s/[[:space:]]+$//' ;;
+  esac
+}
+esc() { printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g'; }   # để đưa vào file cấu hình của curl
+
+[ -n "$ALERT_TO" ] || die "chưa đặt ALERT_TO (người nhận) trong $HERE/notify.conf"
+[ -r "$ENV_FILE" ] || die "không đọc được $ENV_FILE"
+mailer=$(env_get MAIL_MAILER)
+[ -z "$mailer" ] || [ "$mailer" = smtp ] || die "MAIL_MAILER=$mailer, script chỉ hỗ trợ smtp"
+
+smtp_host=$(env_get MAIL_HOST); smtp_port=$(env_get MAIL_PORT); smtp_port=${smtp_port:-587}
+smtp_user=$(env_get MAIL_USERNAME); smtp_pass=$(env_get MAIL_PASSWORD)
+from=$(env_get MAIL_FROM_ADDRESS); enc=$(env_get MAIL_ENCRYPTION); scheme=$(env_get MAIL_SCHEME)
+[ "$smtp_user" = null ] && smtp_user=""
+[ "$smtp_pass" = null ] && smtp_pass=""
+[ -n "$from" ] || from=$smtp_user
+[ -n "$smtp_host" ] || die "thiếu MAIL_HOST trong $ENV_FILE"
+case $from in *@*) ;; *) die "thiếu MAIL_FROM_ADDRESS hợp lệ" ;; esac
+
+tls=()
+if [ "$scheme" = smtps ] || [ "$enc" = ssl ] || [ "$smtp_port" = 465 ]; then
+  url=smtps://$smtp_host:$smtp_port            # TLS ngay từ đầu kết nối (cổng 465)
+else
+  url=smtp://$smtp_host:$smtp_port             # STARTTLS (cổng 587)
+  case $NOTIFY_TLS in
+    reqd) tls=(--ssl-reqd) ;;
+    try)  tls=(--ssl) ;;
+    *)    tls=() ;;
+  esac
+fi
+
+rcpt=()
+for r in $(printf '%s' "$ALERT_TO" | tr ',;' '  '); do rcpt+=(--mail-rcpt "$r"); done
+[ "${#rcpt[@]}" -gt 0 ] || die "ALERT_TO rỗng"
+
+# Chủ đề và nội dung mã hóa base64 để giữ nguyên tiếng Việt qua mọi máy chủ mail
+host=$(hostname)
+msg=$(mktemp); trap 'rm -f "$msg"' EXIT
+{
+  printf 'From: Purchasing Backup <%s>\r\n' "$from"
+  printf 'To: %s\r\n' "$ALERT_TO"
+  printf 'Subject: =?UTF-8?B?%s?=\r\n' "$(printf '%s' "[Purchasing backup] $subject" | base64 -w0)"
+  printf 'Date: %s\r\n' "$(date -R)"
+  printf 'Message-ID: <%s.%s@%s>\r\n' "$(date +%s)" "$$" "$host"
+  printf 'MIME-Version: 1.0\r\nContent-Type: text/plain; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\n\r\n'
+  printf 'Máy chủ: %s\nThời gian: %s\n\n%s\n' "$host" "$(date '+%F %T')" "$body" | base64 -w 76
+} > "$msg"
+
+run_curl() {
+  # shellcheck disable=SC2086
+  curl --silent --show-error --connect-timeout 20 --max-time 60 --crlf $NOTIFY_CURL_OPTS \
+       "${tls[@]}" --url "$url" --mail-from "$from" "${rcpt[@]}" -T "$msg" "$@"
+}
+if [ -n "$smtp_user" ]; then
+  # Mật khẩu đi qua stdin (-K -), không xuất hiện trên dòng lệnh / trong `ps`
+  printf 'user = "%s:%s"\n' "$(esc "$smtp_user")" "$(esc "$smtp_pass")" | run_curl -K -
+else
+  run_curl
+fi
+rc=$?
+[ "$rc" -eq 0 ] || echo "notify.sh: gửi mail thất bại (curl mã $rc)" >&2
+exit "$rc"
 ```
 
 ### B.4. `nas-pull-wrapper` (VPS, đặt trong `authorized_keys`)
@@ -503,8 +608,8 @@ alert() {
   local stamp=$STATE/$1
   echo "CẢNH BÁO [$1] $2"
   if [ -e "$stamp" ] && [ "$(age_min "$stamp")" -lt "$SPAM_MIN" ]; then return; fi
-  "$NOTIFY" "Backup: $1 trên $(hostname)" "$2"
-  : > "$stamp"
+  # Chỉ đánh dấu "đã báo" khi gửi mail thành công; gửi lỗi thì lần chạy sau thử lại
+  "$NOTIFY" "Backup: $1 trên $(hostname)" "$2" && : > "$stamp"
 }
 ok() { rm -f "$STATE/$1"; }
 
@@ -536,7 +641,7 @@ if [ "$avail" -lt "$MIN_FREE_MB" ]; then alert disk "Đĩa VPS còn ${avail}MB (
 
 ```bash
 #!/bin/bash
-# Chạy trên NAS bằng Task Scheduler, mỗi giờ:   timeout 3h /volume1/scripts/pull-backup.sh
+# Chạy trên NAS bằng Task Scheduler, mỗi giờ:   timeout 10800 /volume1/scripts/pull-backup.sh
 # Kéo db/ và uploads/ từ VPS, xác minh bản DB, kiểm độ mới, retention. Thoát mã khác 0 nếu có bất kỳ lỗi nào.
 set -uo pipefail        # cố ý KHÔNG dùng set -e: mỗi bước tự ghi nhận lỗi để các bước sau vẫn chạy
 umask 027
@@ -617,12 +722,39 @@ else
 fi
 
 # 3. Xác minh bản DB chưa có .ok (.ok chỉ do NAS tạo)
-have_unzip=0; command -v unzip >/dev/null 2>&1 && have_unzip=1
-[ "$have_unzip" -eq 1 ] || log "CẢNH BÁO: NAS không có unzip, chỉ kiểm sha256, không kiểm nội dung zip"
+# Kiểm nội dung zip: dùng unzip nếu có; DSM không có sẵn unzip thì dùng python3; không có cả hai thì chỉ kiểm sha256.
+ZIPCHECK=${ZIPCHECK:-auto}        # auto | unzip | python | none
+if [ "$ZIPCHECK" = auto ]; then
+  if command -v unzip > /dev/null 2>&1; then ZIPCHECK=unzip
+  elif command -v python3 > /dev/null 2>&1; then ZIPCHECK=python
+  else ZIPCHECK=none; fi
+fi
+[ "$ZIPCHECK" != none ] || log "CẢNH BÁO: NAS không có unzip lẫn python3, chỉ kiểm sha256, không kiểm nội dung zip"
 check_zip() {
-  [ "$have_unzip" -eq 1 ] || return 0
-  unzip -tq -- "$1" > /dev/null 2>&1 || return 1
-  unzip -p -- "$1" database.sql 2>/dev/null | tail -n 1 | grep -q -- '-- Dump completed' || return 1
+  case $ZIPCHECK in
+    unzip)
+      unzip -tq -- "$1" > /dev/null 2>&1 &&
+        unzip -p -- "$1" database.sql 2> /dev/null | tail -n 1 | grep -q -- '-- Dump completed'
+      ;;
+    python)
+      python3 - "$1" > /dev/null 2>&1 <<'PY'
+import sys, zipfile
+with zipfile.ZipFile(sys.argv[1]) as z:
+    if z.testzip() is not None or "database.sql" not in z.namelist():
+        sys.exit(1)
+    tail = b""
+    with z.open("database.sql") as f:
+        while True:
+            chunk = f.read(1 << 20)
+            if not chunk:
+                break
+            tail = (tail + chunk)[-4096:]
+lines = [l for l in tail.splitlines() if l.strip()]
+sys.exit(0 if lines and b"-- Dump completed" in lines[-1] else 1)
+PY
+      ;;
+    *) return 0 ;;
+  esac
 }
 cd "$DST/db" || { fail "không vào được $DST/db"; exit 1; }
 for z in db_*.zip; do
@@ -693,12 +825,22 @@ exit $FAIL
 | Thư mục uploads thực tế | `storage/app/public/supplier_reports` và `storage/app/public/proposal_files`; không còn thư mục nào khác trong `public`; `storage/app/private` rỗng |
 | Dung lượng uploads | 1,8 GB (1,6 GB + 226 MB) |
 | Dung lượng `database.sql` | 5,3 MB, 17 bảng |
-| Distro VPS / user PHP | chưa biết / `www-data` |
-| Có `rrsync` / `zip` / `unzip` | chưa kiểm |
-| MySQL hay MariaDB, phiên bản | chưa kiểm |
-| `config:cache` trên production | chưa kiểm |
-| `APP_TIMEZONE` trên production | chưa kiểm (log hiện giờ địa phương) |
-| Web server / giới hạn PHP của web | chưa biết (không thấy `/etc/php/*/fpm`, `/etc/nginx`); web `memory_limit=128M` |
+| Distro VPS / user PHP | Ubuntu 24.04.3 LTS / `www-data` |
+| Có `rrsync` / `zip` / `unzip` | `rrsync`: có (`/usr/bin/rrsync`, rsync 3.2.7). `unzip`: có. **`zip`: chưa cài.** Gửi mail: dùng `curl` (đã có) + SMTP trong `.env`, không cần cài gì |
+| MySQL hay MariaDB, phiên bản | **MariaDB 10.11.13** |
+| Engine các bảng | Mọi bảng đều InnoDB (truy vấn bảng không-InnoDB trả về rỗng) |
+| `config:cache` trên production | **Không bật** (không có `bootstrap/cache/config.php`), nên `env()` hiện vẫn hoạt động |
+| `APP_TIMEZONE` trên production | `Asia/Ho_Chi_Minh` (`APP_ENV=production`) |
+| Web server / giới hạn PHP của web | **Apache2** (không phải nginx/PHP-FPM); Supervisor đang chạy. Web `memory_limit=128M`. Giới hạn thời gian chưa biết: ba lần chết đều cách lúc bắt đầu request khoảng 90 giây (10:22:21, 10:45:44, 10:47:06). Không còn quan trọng nếu nút thủ công chỉ tải DB + `.env` |
+| NAS: DSM | **7.1.1-42962 update 9** (user SSH `adm`) |
+| NAS: bash / rsync | **bash 4.4.23** (đủ cho mảng kết hợp); **rsync 3.1.2**, protocol 31 (cũ, xem rủi ro ở mục 5) |
+| NAS: công cụ | Có `stat`, `timeout`, `flock`, `python3`. **Không có `unzip`** (script tự dùng `python3` để kiểm nội dung zip) |
+| NAS: đã kiểm | `stat -c %Y` hoạt động, `timeout` nhận số giây và thoát mã 124 khi hết giờ, Python 3.8.12 |
+| NAS: `df -P /volume1` | `/dev/mapper/cachedev_0 11220937608 4976085148 6244852460 45% /volume1` (cột 5 = `45%`, còn trống khoảng 6,2 TB; có SSD cache) |
+| NAS: SMTP / Snapshot | SMTP trong DSM Notification: **đã cấu hình, gửi thử thành công**. Snapshot Replication: **đã cài, chưa cấu hình** |
+| NAS: filesystem | `/volume1` là **Btrfs** (`rw,nodev,relatime,ssd,synoacl,space_cache=v2,auto_reclaim_space`). Có `synoacl` (ACL của Synology): rsync đã dùng `--no-perms --no-owner --no-group` nên không đụng tới ACL |
+| NAS: chưa kiểm | Gói MariaDB và phiên bản (Slice 2), Task Scheduler chạy được bằng user riêng không (quyết định khi tạo task; dự phòng là root) |
+| SMTP của app (`.env`) | `MAIL_MAILER=smtp`, `MAIL_HOST=mail.honghafeed.com.vn`, `MAIL_PORT=587`, không đặt `MAIL_ENCRYPTION` (cổng 587: STARTTLS), `MAIL_FROM_ADDRESS=no-reply@honghafeed.com.vn` |
 | Queue worker đang chạy | **Có**: `queue:work --sleep=3 --tries=3 --max-time=3600` |
 | Cron `schedule:run` | **Có** (chạy mỗi phút) |
 | Backup hiện tại còn chạy | **Không** (success giả, không có file; mục 0) |
@@ -710,6 +852,7 @@ exit $FAIL
 - RPO DB 1 giờ: dump hằng giờ, retention theo tầng (mục 3.2) thay cho "7 bản, 60 ngày", kèm bất biến NAS ⊇ VPS.
 - Hợp đồng đổi tên `auto_backup_{configId}_…` thành `db_…` (không còn phụ thuộc cấu hình nhiều config của app); `.ok` chỉ do NAS tạo.
 - Bỏ câu "có thể bỏ Slice 2 nếu Slice 4 làm xong" (đảo ngược rủi ro: backup lại phụ thuộc app). Script bash là bản chính ở giai đoạn đầu.
+- Cảnh báo từ VPS gửi bằng `curl` đọc SMTP từ `.env` (không cài thêm gói, không phụ thuộc app).
 - Thêm cảnh báo do VPS tự canh (heartbeat + watchdog); script NAS ghi log và trạng thái, kiểm độ mới theo bản đã xác minh.
 - Sửa lỗi script cũ: `--partial` cộng `--ignore-existing` để lại zip cụt vĩnh viễn; `set -e` cộng rsync mã 24 làm bỏ dở các bước sau; không có timeout và khóa chạy chồng; chạy root với `-a`; user "không shell" làm `command=` không chạy; sha256 chỉ chứng minh truyền tải; `.ok` do VPS gửi được tin; bản hỏng được tính vào "7 bản" retention.
 - Nút thủ công chỉ tải DB + `.env`; liệt kê 14 lỗi đã xác nhận trong code (Slice 4); sửa link `../app/...`.
