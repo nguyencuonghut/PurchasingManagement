@@ -162,16 +162,16 @@ Phía VPS đã xong (mục 9). Còn lại:
 Mục tiêu: có backup **đầy đủ và có giá trị bảo vệ thật** trong vài ngày, trước khi đụng tới uploads hay app.
 
 VPS:
-- [ ] MariaDB: tạo user `backup@localhost` với quyền tối thiểu (xem Phụ lục A), file `/root/.my-backup.cnf` quyền `600`. Không dùng `root` của app và không đặt mật khẩu trên dòng lệnh.
-- [ ] Cài `zip` (`apt install zip`; `unzip` và `curl` đã có). **Không cần cài công cụ gửi mail**: `notify.sh` dùng `curl` và đọc `MAIL_*` trực tiếp từ `.env` (cùng một nơi lưu mật khẩu SMTP, không nhân đôi). Tạo `notify.conf` cạnh script với `ALERT_TO=...` rồi chạy tay `notify.sh "thử" "nội dung"` để chắc nhận được mail thật (kiểm cả hộp thư rác).
-- [ ] Tạo user `nasbackup` **có shell `/bin/sh`** (không phải `nologin`, vì sshd chạy `command=` qua shell của user), home và `~/.ssh` do `root` sở hữu để user không sửa được `authorized_keys`. Phụ lục A.
-- [ ] Cài `db-backup.sh`, `watchdog.sh`, `prune.sh`, `notify.sh`, `nas-pull-wrapper`; thư mục `ready/` quyền `2750 root:nasbackup`; thư mục heartbeat `/var/lib/nasbackup-hb`.
-- [ ] `authorized_keys` của `nasbackup`: **chỉ key `db`** trong slice này (key `up` thêm ở Slice 3).
-- [ ] Cron của root: dump mỗi giờ (phút 05), watchdog mỗi 30 phút.
+- [x] MariaDB: tạo user `backup@localhost` với quyền tối thiểu (xem Phụ lục A), file `/root/.my-backup.cnf` quyền `600`. Không dùng `root` của app và không đặt mật khẩu trên dòng lệnh. (Xong 2026-11-04; dump thật bằng user này: mã 0, 17 bảng, 5,35 MB.)
+- [x] Cài `zip` (`apt install zip`; `unzip` và `curl` đã có). **Không cần cài công cụ gửi mail**: `notify.sh` dùng `curl` và đọc `MAIL_*` trực tiếp từ `.env` (cùng một nơi lưu mật khẩu SMTP, không nhân đôi). Tạo `notify.conf` cạnh script với `ALERT_TO=...` rồi chạy tay `notify.sh "thử" "nội dung"` để chắc nhận được mail thật (kiểm cả hộp thư rác). (Xong; mail thử đã đến hộp thư.)
+- [x] Tạo user `nasbackup` **có shell `/bin/sh`** (không phải `nologin`, vì sshd chạy `command=` qua shell của user), home và `~/.ssh` do `root` sở hữu để user không sửa được `authorized_keys`. Phụ lục A.
+- [x] Cài `db-backup.sh`, `watchdog.sh`, `prune.sh`, `notify.sh`, `nas-pull-wrapper`; thư mục `ready/` quyền `2750 root:nasbackup`; thư mục heartbeat `/var/lib/nasbackup-hb`. (Xong; chạy tay một lần ra zip + sha256 đúng, `sha256sum -c` OK, zip chứa `database.sql` và `.env`.)
+- [x] `authorized_keys` của `nasbackup`: **chỉ key `db`** trong slice này (key `up` thêm ở Slice 3).
+- [x] Cron của root: dump mỗi giờ (phút 05), watchdog mỗi 30 phút. (Xong 2026-11-04; dump chạy đều cả đêm, xem phía NAS.)
 
 NAS:
-- [ ] Tạo shared folder `purchasing-backup`, **đặt quota** cho nó; tạo key `id_db`; `ssh` tay một lần để lưu host key vào đúng `known_hosts` của script (`-o UserKnownHostsFile=$KEYDIR/known_hosts`). Thư mục key đặt **ngoài** shared folder, quyền `700`, key `600`.
-- [ ] Cài `pull-backup.sh` và `prune.sh`. **Lần chạy đầu chạy tay với `rsync -v`**: NAS có rsync 3.1.2, VPS có rrsync 3.2.7, chưa từng thử cặp này; nếu rrsync từ chối option nào thì xem thông báo và bỏ option đó. Task Scheduler chạy mỗi giờ (phút 15, sau khi VPS dump xong): `PULL_UPLOADS=0 VPS=nasbackup@IP_VPS KEYDIR=/volume1/scripts/.ssh timeout 10800 /bin/bash /volume1/scripts/pull-backup.sh`. Bật gửi mail khi script thoát bất thường. Phụ lục A.
+- [x] Tạo shared folder `purchasing-backup`, **đặt quota** cho nó; tạo key `id_db`; `ssh` tay một lần để lưu host key vào đúng `known_hosts` của script (`-o UserKnownHostsFile=$KEYDIR/known_hosts`). Thư mục key đặt **ngoài** shared folder, quyền `700`, key `600`. (Xong 2026-11-04: folder, key `id_db`, `known_hosts` với fingerprint đã so khớp VPS. **Quota chưa xác nhận**: kiểm lại trong Control Panel → Shared Folder → Edit.)
+- [x] Cài `pull-backup.sh` và `prune.sh`. **Lần chạy đầu chạy tay với `rsync -v`**: NAS có rsync 3.1.2, VPS có rrsync 3.2.7, chưa từng thử cặp này; nếu rrsync từ chối option nào thì xem thông báo và bỏ option đó. Task Scheduler chạy mỗi giờ (phút 15, sau khi VPS dump xong): `PULL_UPLOADS=0 VPS=nasbackup@IP_VPS KEYDIR=/volume1/scripts/.ssh timeout 10800 /bin/bash /volume1/scripts/pull-backup.sh`. Bật gửi mail khi script thoát bất thường. Phụ lục A. (Đã cài và chạy tay lần đầu 2026-11-04: thoát mã 0, `FAIL=0`, bản DB về đủ 762519 byte, sha256 + nội dung zip (python3) đạt, tạo `.ok`; **rsync 3.1.2 với rrsync 3.2.7 chạy được, không option nào bị từ chối**; heartbeat được ghi. Task Scheduler đã tạo và chạy hằng giờ: 9 bản liên tiếp từ 23:05 ngày 04/11 đến 07:05 ngày 05/11, mỗi bản có `.ok` ở phút :15.)
 - [ ] Btrfs snapshot hằng ngày, giữ khoảng 30 ngày, cho shared folder.
 
 **Xong khi:** một ngày chạy trọn vẹn không cần can thiệp, NAS có đủ bản DB theo giờ, và các **bài kiểm tra lỗi** sau đều cho kết quả đúng (những mục đánh dấu ✓ đã được kiểm chứng cục bộ ở phụ lục, nhưng vẫn phải thử lại trên máy thật):
@@ -181,7 +181,7 @@ NAS:
 - (d) Sửa một byte trong zip trên VPS trước khi NAS kéo: NAS cách ly bản đó và báo lỗi, lần sau không kéo lại. ✓
 - (e) Ngắt mạng giữa lúc kéo: không có file cụt mang tên cuối, lần sau kéo tiếp được. ✓
 - (f) NAS tắt 1 ngày rồi bật lại: tự bù các bản còn trên VPS (xem giới hạn ở mục 3.2).
-- (g) Chạy tay `notify.sh` trên VPS: nhận được mail thật từ `mail.honghafeed.com.vn` (đã thử với SMTP giả; máy chủ thật có thể khác về chứng chỉ hoặc cơ chế xác thực).
+- (g) Chạy tay `notify.sh` trên VPS: nhận được mail thật từ `mail.honghafeed.com.vn`. ✓ **Đã xong trên máy thật (2026-11-05)** sau khi sửa lỗi nội dung trống (xem mục 7, bug 4).
 
 ### Slice 2: Restore drill và runbook
 
@@ -339,18 +339,20 @@ Nếu Task Scheduler cho chọn user, ưu tiên một user DSM riêng (không ph
 
 ## 7. Phụ lục B: script đã chạy thử cục bộ
 
-**Đã kiểm chứng (94 kiểm tra, tất cả đạt):** 22 kiểm tra đơn vị (script dump VPS và hàm retention), 43 kiểm tra tích hợp (script NAS chạy qua **sshd thật** với `command=` là wrapper, `rrsync -ro` thật, `restrict`), 10 kiểm tra watchdog, 19 kiểm tra `notify.sh` (SMTP giả cục bộ có STARTTLS, TLS ngầm, xác thực). Môi trường: rsync 3.5.1, OpenSSH 10.6, bash 5.3; `mysqldump` và `zip` dùng bản giả (stub); curl 8.22 với SMTP giả bằng Python.
+**Đã kiểm chứng cục bộ (101 kiểm tra, tất cả đạt):** 22 kiểm tra đơn vị (script dump VPS và hàm retention), 43 kiểm tra tích hợp (script NAS chạy qua **sshd thật** với `command=` là wrapper, `rrsync -ro` thật, `restrict`), 14 kiểm tra watchdog, 22 kiểm tra `notify.sh` (SMTP giả cục bộ có STARTTLS, TLS ngầm, xác thực). Môi trường: rsync 3.5.1, OpenSSH 10.6, bash 5.3; `mysqldump` và `zip` dùng bản giả (stub); curl 8.22 với SMTP giả bằng Python.
 
 Các kịch bản đã chạy:
 - Dump: thành công (zip + sha256 đúng định dạng, quyền `640`, không còn `.part`); `mysqldump` lỗi giữa chừng; dump thiếu dòng `-- Dump completed`; thiếu đĩa; dump nhỏ bất thường; thiếu `.env`.
 - Retention: 2400 bản theo giờ (100 ngày) cho đúng số bản mong đợi ở cả hai phía; bản chưa xác minh không bị đụng tới; **bất biến "NAS ⊇ VPS" cho kết quả không có bản nào bị kéo lại**.
 - NAS: lần kéo đầu; kéo lại không đổi; xóa và sửa file uploads; key `db` không đẩy được file lên VPS; zip hỏng (sha256 lệch); `.ok` giả do VPS gửi cộng zip rác; zip có sha256 khớp nhưng `database.sql` cụt; zip thiếu `.sha256` quá 60 phút; bản mới nhất quá cũ; mtime ở tương lai; chặn SSH (sai cổng); rsync mã 24 (bình thường) và 23 (lỗi); **ngắt giữa chừng khi kéo zip lớn** (không có file cụt mang tên cuối, không còn rsync mồ côi, lần sau kéo tiếp đúng); hai lần chạy chồng; khóa cũ do PID đã chết; heartbeat không ghi được mà vẫn kéo được; `PULL_UPLOADS=0`; kiểm lại sha256 hằng ngày phát hiện bản hỏng ngầm và kéo lại bản tốt; **kiểm nội dung zip bằng `python3` khi NAS không có `unzip`** (zip tốt, `database.sql` cụt, zip hỏng CRC mà sha256 vẫn khớp, không có công cụ nào thì chỉ cảnh báo).
-- Watchdog: không báo khi ổn; báo NAS im, dump cũ, thiếu heartbeat, thiếu `.sha256`, thiếu đĩa; chống spam; tự reset khi hết lỗi; **gửi mail thất bại thì không đánh dấu "đã báo"** nên lần sau thử lại.
-- `notify.sh`: STARTTLS và xác thực (PLAIN/LOGIN); TLS ngầm (`MAIL_ENCRYPTION=ssl`); server không cần xác thực (`MAIL_USERNAME=null`); mật khẩu có `#`, `"`, `\`, khoảng trắng; nhiều người nhận; chủ đề và nội dung tiếng Việt nhiều dòng giải mã đúng; **mật khẩu không xuất hiện trên dòng lệnh của curl**; sai mật khẩu, server không chạy, thiếu `ALERT_TO`, `MAIL_MAILER` không phải smtp, `.env` không tồn tại; đối chứng: server bắt buộc TLS thì gửi không TLS bị từ chối.
+- Watchdog: không báo khi ổn; **giai đoạn chỉ-DB (chưa có key `up`) không báo nhầm, và key `db` vẫn được canh khi không đọc được `authorized_keys`**; báo NAS im, dump cũ, thiếu heartbeat, thiếu `.sha256`, thiếu đĩa; chống spam; tự reset khi hết lỗi; **gửi mail thất bại thì không đánh dấu "đã báo"** nên lần sau thử lại.
+- `notify.sh`: STARTTLS và xác thực (PLAIN/LOGIN); TLS ngầm (`MAIL_ENCRYPTION=ssl`); server không cần xác thực (`MAIL_USERNAME=null`); mật khẩu có `#`, `"`, `\`, khoảng trắng; nhiều người nhận; chủ đề và nội dung tiếng Việt nhiều dòng giải mã đúng; **mật khẩu không xuất hiện trên dòng lệnh của curl**; **thư chỉ có CRLF (không CR CR LF, không LF trần), kể cả khi chạy với curl giả kiểu cũ**; sai mật khẩu, server không chạy, thiếu `ALERT_TO`, `MAIL_MAILER` không phải smtp, `.env` không tồn tại; đối chứng: server bắt buộc TLS thì gửi không TLS bị từ chối.
 
-**Chưa kiểm chứng (phải thử trên máy thật):** DSM (`stat -c`, `timeout`, `find`... có thể là busybox; `python3` của DSM), Task Scheduler và mail của DSM, `mysqldump` và MySQL thật, `zip`/`unzip` thật trên VPS, **gửi mail thật qua `mail.honghafeed.com.vn`** (chứng chỉ, xác thực), chạy bằng root và hành vi chown/ACL, Btrfs snapshot, **cặp rsync 3.1.2 (NAS, client) với rrsync 3.2.7 (VPS, server)** (bản đã thử là 3.5.1 cả hai phía; lần chạy đầu trên máy thật hãy chạy tay với `rsync -v` để xem rrsync có từ chối option nào không), thời gian kéo uploads 1,8 GB.
+**Đã kiểm chứng trên máy thật (2026-11-04):** `mysqldump` MariaDB 10.11 với user `backup` (mã 0, 17 bảng, 5,35 MB), `zip`/`unzip -t` thật, `db-backup.sh` chạy tay (zip + sha256 + quyền đúng), **gửi mail thật qua `mail.honghafeed.com.vn`** (thư đến hộp thư, nội dung hiện đủ sau khi sửa), **Task Scheduler hằng giờ** (một đêm không cần can thiệp), cron dump và watchdog trên VPS (watchdog không báo nhầm sau khi sửa), `nas-pull-wrapper` và heartbeat qua sshd thật, **cặp rsync 3.1.2 (NAS) với rrsync 3.2.7 (VPS)**, kiểm nội dung zip bằng `python3` của DSM, `stat -c`, `timeout`, `df -P` trên DSM, đăng nhập `nasbackup` bằng khóa `id_db` với host key đã so fingerprint.
 
-**Hai bug đã bắt được trong lúc thử và đã sửa:** (1) wrapper dùng `: > file` để ghi heartbeat, nhưng `:` là special builtin nên lỗi redirect làm `sh` thoát và chặn luôn backup; đã đổi sang `touch ... || true`. (2) `timeout` chỉ kill script, rsync con vẫn sống tiếp (và chạy chồng với lần kế); đã chạy rsync nền, `wait`, và `trap` tín hiệu dừng.
+**Chưa kiểm chứng (phải thử trên máy thật):** các bài kiểm tra lỗi (a) đến (f) của Slice 1 (đặc biệt (a): mail của Task Scheduler khi script thoát bất thường), Btrfs snapshot (cấu hình Snapshot Replication), quota shared folder, thời gian kéo uploads 1,8 GB, chạy các thao tác dọn bản cũ (`prune_tiered`) với dữ liệu thật sau vài ngày.
+
+**Bốn bug đã bắt được và đã sửa (hai bug đầu khi thử cục bộ, hai bug sau chỉ lộ ra trên máy thật, 2026-11-05):** (1) wrapper dùng `: > file` để ghi heartbeat, nhưng `:` là special builtin nên lỗi redirect làm `sh` thoát và chặn luôn backup; đã đổi sang `touch ... || true`. (2) `timeout` chỉ kill script, rsync con vẫn sống tiếp (và chạy chồng với lần kế); đã chạy rsync nền, `wait`, và `trap` tín hiệu dừng. (3) Watchdog canh cả heartbeat `up` ngay từ Slice 1 dù chưa cấp key `up`, nên cứ 6 giờ gửi một mail "nas-up" báo nhầm; đã đổi: `up` chỉ được canh khi `authorized_keys` có dòng `nas-pull-wrapper up`. (4) Mail gửi qua curl 8.5 của Ubuntu 24.04 có chủ đề nhưng **nội dung trống**; nghi do `curl --crlf` đổi LF thành CR CR LF; đã bỏ `--crlf` và ghi sẵn CRLF cho cả thư (đã xác nhận trên VPS thật 2026-11-05: mail thử hiện đủ nội dung; nguyên nhân chính xác vẫn là suy đoán, vì chưa kiểm trực tiếp curl 8.5).
 
 ### B.1. `prune.sh` (dùng chung VPS và NAS)
 
@@ -540,7 +542,10 @@ rcpt=()
 for r in $(printf '%s' "$ALERT_TO" | tr ',;' '  '); do rcpt+=(--mail-rcpt "$r"); done
 [ "${#rcpt[@]}" -gt 0 ] || die "ALERT_TO rỗng"
 
-# Chủ đề và nội dung mã hóa base64 để giữ nguyên tiếng Việt qua mọi máy chủ mail
+# Chủ đề và nội dung mã hóa base64 để giữ nguyên tiếng Việt qua mọi máy chủ mail.
+# Cả thư ghi sẵn bằng CRLF, nên KHÔNG dùng `curl --crlf`. Trên VPS thật (curl 8.5, Ubuntu 24.04) thư gửi kèm --crlf
+# có chủ đề nhưng nội dung trống; nghi nguyên nhân: curl đổi MỌI LF thành CRLF kể cả LF đã có CR (thành CR CR LF),
+# làm mất ranh giới header/nội dung. Ghi sẵn CRLF thì không phụ thuộc cách curl xử lý.
 host=$(hostname)
 msg=$(mktemp); trap 'rm -f "$msg"' EXIT
 {
@@ -550,12 +555,12 @@ msg=$(mktemp); trap 'rm -f "$msg"' EXIT
   printf 'Date: %s\r\n' "$(date -R)"
   printf 'Message-ID: <%s.%s@%s>\r\n' "$(date +%s)" "$$" "$host"
   printf 'MIME-Version: 1.0\r\nContent-Type: text/plain; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\n\r\n'
-  printf 'Máy chủ: %s\nThời gian: %s\n\n%s\n' "$host" "$(date '+%F %T')" "$body" | base64 -w 76
+  printf 'Máy chủ: %s\nThời gian: %s\n\n%s\n' "$host" "$(date '+%F %T')" "$body" | base64 -w 76 | sed 's/$/\r/'
 } > "$msg"
 
 run_curl() {
   # shellcheck disable=SC2086
-  curl --silent --show-error --connect-timeout 20 --max-time 60 --crlf $NOTIFY_CURL_OPTS \
+  curl --silent --show-error --connect-timeout 20 --max-time 60 $NOTIFY_CURL_OPTS \
        "${tls[@]}" --url "$url" --mail-from "$from" "${rcpt[@]}" -T "$msg" "$@"
 }
 if [ -n "$smtp_user" ]; then
@@ -596,6 +601,7 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 BASE=${BASE:-/var/backups/purchasing}
 OUT=$BASE/ready
 HB=${HB:-/var/lib/nasbackup-hb}
+AK=${AK:-/home/nasbackup/.ssh/authorized_keys}
 MAX_MIN=${MAX_MIN:-180}
 MIN_FREE_MB=${MIN_FREE_MB:-1024}
 SPAM_MIN=${SPAM_MIN:-360}
@@ -622,8 +628,10 @@ else
   if [ "$a" -gt "$MAX_MIN" ]; then alert dump "Bản dump mới nhất đã $a phút tuổi (ngưỡng $MAX_MIN)"; else ok dump; fi
 fi
 
-# 2. NAS còn kéo không (heartbeat do nas-pull-wrapper ghi)
+# 2. NAS còn kéo không (heartbeat do nas-pull-wrapper ghi). Key `db` luôn được canh; key `up` (uploads, Slice 3)
+#    chỉ được canh khi đã có dòng của nó trong authorized_keys, để giai đoạn chỉ-DB không báo nhầm.
 for k in db up; do
+  if [ "$k" = up ] && ! grep -q 'nas-pull-wrapper up ' "$AK" 2> /dev/null; then ok "nas-$k"; continue; fi
   if [ ! -e "$HB/$k" ]; then
     alert "nas-$k" "Chưa có heartbeat '$k': NAS chưa từng kết nối bằng key này"
   else

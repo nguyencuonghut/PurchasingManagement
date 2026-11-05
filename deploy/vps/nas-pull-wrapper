@@ -1,0 +1,8 @@
+#!/bin/sh
+# Dùng trong authorized_keys của user nasbackup trên VPS:
+#   command="/usr/local/sbin/nas-pull-wrapper db /var/backups/purchasing/ready",restrict ssh-ed25519 AAAA... nas-db
+# Ghi "heartbeat" (mỗi lần NAS kết nối) rồi chạy rrsync chỉ-đọc. Tham số: <tên-key> <thư-mục>
+HB=${HB:-/var/lib/nasbackup-hb}
+RRSYNC=${RRSYNC:-/usr/bin/rrsync}
+touch "$HB/$1" 2>/dev/null || true   # lỗi ghi heartbeat không được chặn việc backup
+exec "$RRSYNC" -ro "$2"
