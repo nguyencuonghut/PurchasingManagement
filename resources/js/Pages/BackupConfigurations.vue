@@ -12,7 +12,15 @@
                 :label="'Tạo Backup Mới'"
                 class="p-button-primary w-full sm:w-auto"
                 size="small"
+                :disabled="!appBackupEnabled"
             />
+        </div>
+
+        <div v-if="!appBackupEnabled" class="p-3 border-round mb-6 bg-blue-100 text-blue-900 line-height-3">
+            <i class="pi pi-info-circle mr-2"></i>
+            Backup tự động trong ứng dụng đã <strong>tạm dừng</strong>: hệ thống đã chuyển sang backup về NAS (DB mỗi giờ và
+            file tải lên). Các cấu hình dưới đây chỉ còn để xem lịch sử, không thể kích hoạt hay chạy.
+            Xem trạng thái thật ở trang <a href="/backup" class="font-medium">Backup thủ công</a>.
         </div>
 
             <!-- Content -->
@@ -54,14 +62,14 @@
                                     <i class="pi pi-clock text-yellow-600 text-xl sm:text-2xl"></i>
                                 </div>
                                 <div class="sm:ml-4">
-                                    <p class="text-xs sm:text-sm font-medium text-muted-color">Backup Cuối</p>
+                                    <p class="text-xs sm:text-sm font-medium text-muted-color">Thành công gần nhất</p>
                                     <p class="text-xs sm:text-sm font-semibold truncate">{{ lastBackupTime }}</p>
                                 </div>
                             </div>
                         </template>
                     </Card>
 
-                    <Card class="hover:shadow-md transition-shadow">
+                    <Card v-if="googleDriveEnabled" class="hover:shadow-md transition-shadow">
                         <template #content>
                             <div class="flex flex-col sm:flex-row sm:items-center">
                                 <div class="p-2 bg-purple-100 rounded-lg mb-2 sm:mb-0 self-start">
@@ -95,6 +103,7 @@
                                     @click="showCreateModal = true"
                                     label="Tạo Backup Đầu Tiên"
                                     class="p-button-primary"
+                                    :disabled="!appBackupEnabled"
                                 />
                             </div>
                         </div>
@@ -112,14 +121,14 @@
                                                     class="text-xs"
                                                 />
                                                 <Tag
-                                                    v-if="config.google_drive_enabled && config.google_drive_config?.folder_name"
+                                                    v-if="googleDriveEnabled && config.google_drive_enabled && config.google_drive_config?.folder_name"
                                                     :value="`📁 ${config.google_drive_config.folder_name}`"
                                                     severity="info"
                                                     icon="pi pi-google"
                                                     class="text-xs max-w-[250px] truncate"
                                                 />
                                                 <Tag
-                                                    v-else-if="config.google_drive_enabled"
+                                                    v-else-if="googleDriveEnabled && config.google_drive_enabled"
                                                     value="Google Drive (chưa chọn folder)"
                                                     severity="warn"
                                                     icon="pi pi-google"
@@ -132,7 +141,7 @@
                                             <span class="truncate">Lần cuối: {{ formatDate(config.last_run_at) }}</span>
                                             <span class="truncate">Tiếp theo: {{ formatDate(config.next_run_at) }}</span>
                                             <span class="truncate">Email: {{ config.notification_emails.length }} người nhận</span>
-                                            <span v-if="config.google_drive_enabled && config.google_drive_config?.folder_name" class="text-blue-600 truncate">
+                                            <span v-if="googleDriveEnabled && config.google_drive_enabled && config.google_drive_config?.folder_name" class="text-blue-600 truncate">
                                                 <i class="pi pi-google mr-1"></i>
                                                 Folder: {{ config.google_drive_config.folder_name }}
                                             </span>
@@ -142,7 +151,7 @@
                                     <div class="flex flex-col sm:flex-row gap-2 flex-shrink-0">
                                         <Button
                                             @click="runBackup(config)"
-                                            :disabled="runningBackup === config.id"
+                                            :disabled="!appBackupEnabled || runningBackup === config.id"
                                             :loading="runningBackup === config.id"
                                             label="Chạy ngay"
                                             icon="pi pi-play"
@@ -160,6 +169,7 @@
                                             @click="toggleConfig(config)"
                                             :label="config.is_active ? 'Tạm dừng' : 'Kích hoạt'"
                                             :icon="config.is_active ? 'pi pi-pause' : 'pi pi-play'"
+                                            :disabled="!appBackupEnabled && !config.is_active"
                                             severity="contrast"
                                             size="small"
                                         />
@@ -205,6 +215,7 @@
             <BackupConfigModal
                 :show="showCreateModal || showEditModal"
                 :config="editingConfig"
+                :google-drive-enabled="googleDriveEnabled"
                 @close="closeModal"
                 @saved="handleConfigSaved"
             />
@@ -222,9 +233,8 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted } from 'vue'
-import { Head } from '@inertiajs/vue3'
-import { useForm } from '@inertiajs/vue3'
+import { ref, computed, watch, onMounted } from 'vue'
+import { Head, router, usePage } from '@inertiajs/vue3'
 import { useToast } from 'primevue/usetoast'
 import Button from 'primevue/button'
 import Card from 'primevue/card'
@@ -241,8 +251,36 @@ const props = defineProps({
     configurations: {
         type: Array,
         default: () => []
+    },
+    // Backup tự động trong ứng dụng đã được thay bằng script + NAS (config/backup.php)
+    appBackupEnabled: {
+        type: Boolean,
+        default: false
+    },
+    googleDriveEnabled: {
+        type: Boolean,
+        default: false
     }
 })
+
+// Thông báo THẬT từ server (thành công hay lỗi). Trước đây mỗi thao tác tự hiện toast "thành công" viết cứng
+// bất kể kết quả, còn flash của server không được hiển thị ở đâu cả.
+const page = usePage()
+const flash = computed(() => page.props.flash)
+watch(
+    flash,
+    (val) => {
+        if (val?.message) {
+            toast.add({
+                severity: val.type === 'error' ? 'error' : 'success',
+                summary: val.type === 'error' ? 'Lỗi' : 'Thành công',
+                detail: val.message,
+                life: 6000
+            })
+        }
+    },
+    { immediate: true }
+)
 
 // Reactive data
 const showCreateModal = ref(false)
@@ -260,11 +298,15 @@ const totalBackups = computed(() =>
     props.configurations.reduce((total, config) => total + (config.logs?.length || 0), 0)
 )
 
+// Chỉ tính bản thành công: trước đây lấy cả bản thất bại nên "backup cuối" có thể là một lần lỗi.
+// Lưu ý: chỉ xét vài log gần nhất của mỗi cấu hình (server giới hạn), nên có thể là "Chưa có" dù từng có bản thành công cũ hơn.
 const lastBackupTime = computed(() => {
-    const allLogs = props.configurations.flatMap(config => config.logs || [])
-    if (allLogs.length === 0) return 'Chưa có'
+    const successLogs = props.configurations
+        .flatMap(config => config.logs || [])
+        .filter(log => log.status === 'success')
+    if (successLogs.length === 0) return 'Chưa có'
 
-    const latestLog = allLogs.sort((a, b) => new Date(b.started_at) - new Date(a.started_at))[0]
+    const latestLog = [...successLogs].sort((a, b) => new Date(b.started_at) - new Date(a.started_at))[0]
     return formatDate(latestLog.started_at)
 })
 
@@ -313,94 +355,37 @@ const editConfig = (config) => {
 }
 
 const handleConfigSaved = () => {
+    // Lưu bằng Inertia nên props đã được làm mới; không reload trang để thông báo của server còn kịp hiện
     closeModal()
-    // Reload page hoặc refetch data
-    window.location.reload()
 }
 
-const runBackup = async (config) => {
+const runBackup = (config) => {
     runningBackup.value = config.id
 
-    try {
-        const form = useForm({})
-        await form.post(`/backup/configurations/${config.id}/run`)
-
-        // Show success toast
-        toast.add({
-            severity: 'success',
-            summary: 'Backup thành công',
-            detail: `Backup cho "${config.name}" đã được thực hiện thành công!`,
-            life: 5000
-        })
-
-        // Reload page to refresh backup logs
-        setTimeout(() => {
-            window.location.reload()
-        }, 1000)
-
-    } catch (error) {
-        console.error('Backup failed:', error)
-
-        // Show error toast
-        toast.add({
-            severity: 'error',
-            summary: 'Backup thất bại',
-            detail: error.response?.data?.message || `Có lỗi xảy ra khi thực hiện backup cho "${config.name}"!`,
-            life: 5000
-        })
-    } finally {
-        runningBackup.value = null
-    }
+    // Kết quả và thông báo (thành công hay lỗi) do server quyết định, hiện qua flash ở trên
+    router.post(`/backup/configurations/${config.id}/run`, {}, {
+        preserveScroll: true,
+        onFinish: () => {
+            runningBackup.value = null
+        }
+    })
 }
 
-const toggleConfig = async (config) => {
-    try {
-        const form = useForm({
-            is_active: !config.is_active
-        })
-        await form.patch(`/backup/configurations/${config.id}`)
-
-        config.is_active = !config.is_active
-
-    } catch (error) {
-        console.error('Toggle config failed:', error)
-    }
+const toggleConfig = (config) => {
+    // Không tự đổi trạng thái ở phía trình duyệt: server có thể từ chối (backup trong ứng dụng đang tạm dừng)
+    router.patch(`/backup/configurations/${config.id}`, { is_active: !config.is_active }, {
+        preserveScroll: true
+    })
 }
 
-const deleteConfig = async (config) => {
-    // Confirm deletion
+const deleteConfig = (config) => {
     const confirmed = confirm(`Bạn có chắc chắn muốn xóa cấu hình backup "${config.name}"?\n\nThao tác này sẽ xóa vĩnh viễn cấu hình và tất cả lịch sử backup liên quan.`)
 
     if (!confirmed) return
 
-    try {
-        const form = useForm({})
-        await form.delete(`/backup/configurations/${config.id}`)
-
-        // Show success toast
-        toast.add({
-            severity: 'success',
-            summary: 'Xóa thành công',
-            detail: `Đã xóa cấu hình backup "${config.name}"`,
-            life: 3000
-        })
-
-        // Reload page to update the list
-        setTimeout(() => {
-            window.location.reload()
-        }, 1000)
-
-    } catch (error) {
-        console.error('Delete config failed:', error)
-
-        // Show error toast
-        toast.add({
-            severity: 'error',
-            summary: 'Xóa thất bại',
-            detail: error.response?.data?.message || `Có lỗi xảy ra khi xóa cấu hình "${config.name}"!`,
-            life: 5000
-        })
-    }
+    router.delete(`/backup/configurations/${config.id}`, {
+        preserveScroll: true
+    })
 }
 
 const handleFolderSelected = (folder) => {

@@ -138,7 +138,7 @@
                         </div>
 
                         <!-- Google Drive -->
-                        <div>
+                        <div v-if="googleDriveEnabled">
                             <div class="flex items-center justify-between">
                                 <label class="block text-sm font-medium text-gray-700">Google Drive</label>
                                 <label class="flex items-center">
@@ -320,7 +320,12 @@ import GoogleDriveFolderPicker from './GoogleDriveFolderPicker.vue'
 // Props & Emits
 const props = defineProps({
     show: Boolean,
-    config: Object
+    config: Object,
+    // Google Drive đã ngừng dùng (BACKUP_GOOGLE_DRIVE_ENABLED): ẩn toàn bộ phần này và không gọi các endpoint Drive
+    googleDriveEnabled: {
+        type: Boolean,
+        default: false
+    }
 })
 
 const emit = defineEmits(['close', 'saved'])
@@ -362,6 +367,7 @@ const form = ref({
 
 // Helper function to clear Google Drive session (moved before watcher)
 const clearGoogleDriveSession = async () => {
+    if (!props.googleDriveEnabled) return
     try {
         const csrfToken = getCsrfToken()
         if (!csrfToken) {
@@ -578,6 +584,7 @@ const testGoogleDriveConnection = async () => {
 }
 
 const checkGoogleDriveConnection = async () => {
+    if (!props.googleDriveEnabled) return
     try {
         const csrfToken = getCsrfToken()
         if (!csrfToken) {

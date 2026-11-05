@@ -3,23 +3,22 @@
 namespace App\Http\Controllers;
 
 use App\Models\BackupConfiguration;
-use App\Models\BackupLog;
 use App\Services\AutoBackupService;
+use App\Services\BackupBusyException;
+use App\Services\BackupStatusService;
 use App\Services\GoogleDriveService;
+use App\Services\ManualBackupService;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Session;
-use Illuminate\Support\Facades\Storage;
 use Inertia\Inertia;
-use ZipArchive;
 
 class BackupController extends Controller
 {
     /**
      * Display backup page
      */
-    public function index()
+    public function index(BackupStatusService $status)
     {
         // Chỉ admin mới có quyền backup
         $user = request()->user();
@@ -27,16 +26,8 @@ class BackupController extends Controller
             abort(403, 'Bạn không có quyền truy cập chức năng này.');
         }
 
-        $configurations = BackupConfiguration::with(['creator', 'logs' => function($query) {
-            $query->latest()->limit(5);
-        }])->get();
-
         return Inertia::render('BackupIndex', [
-            'configurations' => $configurations,
-            'recentLogs' => BackupLog::with(['configuration'])
-                ->latest()
-                ->limit(10)
-                ->get()
+            'backupStatus' => $status->get(),
         ]);
     }
 
@@ -64,7 +55,9 @@ class BackupController extends Controller
         });
 
         return Inertia::render('BackupConfigurations', [
-            'configurations' => $configurations
+            'configurations' => $configurations,
+            'appBackupEnabled' => (bool) config('backup.app_backup_enabled'),
+            'googleDriveEnabled' => (bool) config('backup.google_drive_enabled'),
         ]);
     }
 
@@ -78,6 +71,10 @@ class BackupController extends Controller
             abort(403, 'Bạn không có quyền thực hiện thao tác này.');
         }
 
+        if ($blocked = $this->appBackupDisabledResponse()) {
+            return $blocked;
+        }
+
         $request->validate([
             'name' => 'required|string|max:255',
             'schedule' => 'required|array',
@@ -89,9 +86,12 @@ class BackupController extends Controller
             'google_drive_config' => 'nullable|array'
         ]);
 
+        // Google Drive đã ngừng dùng: chỉ nhận khi được bật tường minh bằng cấu hình
+        $driveEnabled = (bool) config('backup.google_drive_enabled') && $request->boolean('google_drive_enabled');
+
         // Get Google Drive config with tokens from session if enabled
         $googleDriveConfig = null;
-        if ($request->google_drive_enabled) {
+        if ($driveEnabled) {
             $sessionConfig = Session::get('google_drive_config');
             if ($sessionConfig && isset($sessionConfig['tokens'])) {
                 $googleDriveConfig = $sessionConfig;
@@ -106,7 +106,7 @@ class BackupController extends Controller
             'name' => $request->name,
             'schedule' => $request->schedule,
             'backup_options' => $request->backup_options,
-            'google_drive_enabled' => $request->google_drive_enabled ?? false,
+            'google_drive_enabled' => $driveEnabled,
             'google_drive_config' => $googleDriveConfig,
             'notification_emails' => $request->notification_emails,
             'retention_days' => $request->retention_days,
@@ -185,9 +185,11 @@ class BackupController extends Controller
             'google_drive_config' => 'nullable|array'
         ]);
 
+        $driveEnabled = (bool) config('backup.google_drive_enabled') && $request->boolean('google_drive_enabled');
+
         // Get Google Drive config with tokens from session if enabled
         $googleDriveConfig = null;
-        if ($request->google_drive_enabled) {
+        if ($driveEnabled) {
             $sessionConfig = Session::get('google_drive_config');
             if ($sessionConfig && isset($sessionConfig['tokens'])) {
                 $googleDriveConfig = $sessionConfig;
@@ -200,15 +202,19 @@ class BackupController extends Controller
             }
         }
 
-        $configuration->update([
+        $attributes = [
             'name' => $request->name,
             'schedule' => $request->schedule,
             'backup_options' => $request->backup_options,
-            'google_drive_enabled' => $request->google_drive_enabled ?? false,
-            'google_drive_config' => $googleDriveConfig,
+            'google_drive_enabled' => $driveEnabled,
             'notification_emails' => $request->notification_emails,
             'retention_days' => $request->retention_days,
-        ]);
+        ];
+        if ($driveEnabled) {
+            $attributes['google_drive_config'] = $googleDriveConfig;
+        }
+        // Khi Google Drive đang tắt, giữ nguyên token đã lưu (không xóa dữ liệu của người dùng khi tắt tính năng)
+        $configuration->update($attributes);
 
         // Tính toán lại next_run_at
         $configuration->updateNextRunTime();
@@ -253,13 +259,18 @@ class BackupController extends Controller
             abort(403, 'Bạn không có quyền thực hiện thao tác này.');
         }
 
+        // Tạm dừng thì luôn được; kích hoạt chỉ khi backup tự động trong ứng dụng được bật có chủ đích
+        if ($request->boolean('is_active') && ($blocked = $this->appBackupDisabledResponse())) {
+            return $blocked;
+        }
+
         $configuration->update([
-            'is_active' => $request->is_active
+            'is_active' => $request->boolean('is_active')
         ]);
 
         return redirect()->back()->with('flash', [
             'type' => 'success',
-            'message' => $request->is_active ? 'Đã kích hoạt cấu hình backup' : 'Đã tạm dừng cấu hình backup'
+            'message' => $request->boolean('is_active') ? 'Đã kích hoạt cấu hình backup' : 'Đã tạm dừng cấu hình backup'
         ]);
     }
 
@@ -271,6 +282,10 @@ class BackupController extends Controller
         $user = $request->user();
         if (optional($user->role)->name !== 'Quản trị') {
             abort(403, 'Bạn không có quyền thực hiện thao tác này.');
+        }
+
+        if ($blocked = $this->appBackupDisabledResponse()) {
+            return $blocked;
         }
 
         try {
@@ -287,16 +302,19 @@ class BackupController extends Controller
                     'message' => 'Backup thất bại: ' . $log->error_message
                 ]);
             }
-        } catch (\Exception $e) {
+        } catch (\Throwable $e) {
             return redirect()->back()->with('flash', [
                 'type' => 'error',
                 'message' => 'Có lỗi xảy ra: ' . $e->getMessage()
             ]);
         }
-    }    /**
-     * Perform system backup
+    }
+
+    /**
+     * Nút "Backup thủ công": tải về DB + .env.
+     * Uploads không nằm trong bản tải này vì đã có bản sao trên NAS (trước đây gộp 1,8 GB uploads trong một request web).
      */
-    public function backup(Request $request)
+    public function backup(Request $request, ManualBackupService $manualBackup)
     {
         // Chỉ admin mới có quyền backup
         $user = $request->user();
@@ -304,220 +322,42 @@ class BackupController extends Controller
             abort(403, 'Bạn không có quyền thực hiện backup.');
         }
 
-        $backupPath = null;
-        $zipPath = null;
-
         try {
-            $timestamp = now()->format('Y-m-d_H-i-s');
-            $backupName = "backup_{$timestamp}";
-
-            // Tạo thư mục tạm cho backup
-            $backupPath = storage_path('app/backups/' . $backupName);
-            if (!file_exists($backupPath)) {
-                mkdir($backupPath, 0755, true);
-            }
-
-            Log::info("Starting backup process: {$backupName}");
-
-            // 1. Backup database
-            Log::info("Backing up database...");
-            $this->backupDatabase($backupPath);
-
-            // 2. Backup .env file
-            Log::info("Backing up .env file...");
-            $this->backupEnvFile($backupPath);
-
-            // 3. Backup uploaded files (supplier_reports và proposal_files)
-            Log::info("Backing up uploaded files...");
-            $this->backupUploadedFiles($backupPath);
-
-            // 4. Tạo file zip tổng
-            Log::info("Creating zip archive...");
-            $zipPath = storage_path('app/backups/' . $backupName . '.zip');
-            $this->createZip($backupPath, $zipPath);
-
-            // 5. Dọn dẹp thư mục tạm
-            Log::info("Cleaning up temporary files...");
-            $this->deleteDirectory($backupPath);
-
-            Log::info("Backup completed successfully: {$backupName}");
-
-            // 6. Trả về file zip để download
-            return response()->download($zipPath, $backupName . '.zip')->deleteFileAfterSend(true);
-
-        } catch (\Exception $e) {
-            Log::error("Backup failed: " . $e->getMessage(), ['trace' => $e->getTraceAsString()]);
-
-            // Dọn dẹp nếu có lỗi
-            if ($backupPath && file_exists($backupPath)) {
-                $this->deleteDirectory($backupPath);
-            }
-            if ($zipPath && file_exists($zipPath)) {
-                unlink($zipPath);
-            }
-
-            return redirect()->back()->with('flash', [
+            $zipPath = $manualBackup->create();
+        } catch (BackupBusyException $e) {
+            return redirect()->route('backup.index')->with('flash', [
                 'type' => 'error',
-                'message' => 'Có lỗi xảy ra trong quá trình backup: ' . $e->getMessage(),
+                'message' => 'Đang có một backup khác chạy. Vui lòng thử lại sau ít phút.',
+            ]);
+        } catch (\Throwable $e) {
+            Log::error('Manual backup failed: ' . $e->getMessage(), ['exception' => get_class($e)]);
+
+            return redirect()->route('backup.index')->with('flash', [
+                'type' => 'error',
+                'message' => 'Backup thất bại: ' . $e->getMessage(),
             ]);
         }
+
+        Log::info('Manual backup downloaded', ['user_id' => $user->id, 'size' => @filesize($zipPath)]);
+
+        return response()
+            ->download($zipPath, 'backup_' . now()->format('Y-m-d_H-i-s') . '.zip')
+            ->deleteFileAfterSend(true);
     }
 
     /**
-     * Backup database to SQL file
+     * Backup tự động do ứng dụng tạo đã được thay bằng script + NAS (xem config/backup.php).
+     * Trả về response chặn thao tác, hoặc null nếu tính năng được bật có chủ đích.
      */
-    private function backupDatabase($backupPath)
+    private function appBackupDisabledResponse()
     {
-        $databaseName = env('DB_DATABASE');
-        $username = env('DB_USERNAME');
-        $password = env('DB_PASSWORD');
-        $host = env('DB_HOST', '127.0.0.1');
-        $port = env('DB_PORT', '3306');
-
-        $sqlFile = $backupPath . '/database.sql';
-
-        // Build mysqldump command
-        $passwordOption = !empty($password) ? '--password=' . escapeshellarg($password) : '';
-        $command = sprintf(
-            'mysqldump --user=%s %s --host=%s --port=%s --single-transaction --routines --triggers %s > %s',
-            escapeshellarg($username),
-            $passwordOption,
-            escapeshellarg($host),
-            escapeshellarg($port),
-            escapeshellarg($databaseName),
-            escapeshellarg($sqlFile)
-        );
-
-        // Execute mysqldump command
-        $output = [];
-        $returnVar = 0;
-        exec($command, $output, $returnVar);
-
-        if ($returnVar !== 0) {
-            throw new \Exception("Database backup failed. Return code: $returnVar");
+        if (config('backup.app_backup_enabled')) {
+            return null;
         }
 
-        if (!file_exists($sqlFile) || filesize($sqlFile) === 0) {
-            throw new \Exception("Database backup file is empty or not created");
-        }
-    }
-
-    /**
-     * Backup .env file
-     */
-    private function backupEnvFile($backupPath)
-    {
-        $envPath = base_path('.env');
-        $backupEnvPath = $backupPath . '/.env';
-
-        if (file_exists($envPath)) {
-            copy($envPath, $backupEnvPath);
-        } else {
-            throw new \Exception('.env file not found');
-        }
-    }
-
-    /**
-     * Backup uploaded files (supplier_reports và proposal_files)
-     */
-    private function backupUploadedFiles($backupPath)
-    {
-        $storagePath = storage_path('app/public');
-        $uploadsBackupPath = $backupPath . '/uploads';
-
-        if (!file_exists($uploadsBackupPath)) {
-            mkdir($uploadsBackupPath, 0755, true);
-        }
-
-        // Backup supplier_reports
-        $supplierReportsPath = $storagePath . '/supplier_reports';
-        if (is_dir($supplierReportsPath)) {
-            $this->copyDirectory($supplierReportsPath, $uploadsBackupPath . '/supplier_reports');
-        }
-
-        // Backup proposal_files
-        $proposalFilesPath = $storagePath . '/proposal_files';
-        if (is_dir($proposalFilesPath)) {
-            $this->copyDirectory($proposalFilesPath, $uploadsBackupPath . '/proposal_files');
-        }
-    }
-
-    /**
-     * Copy directory recursively
-     */
-    private function copyDirectory($src, $dst)
-    {
-        if (!is_dir($dst)) {
-            mkdir($dst, 0755, true);
-        }
-
-        $files = scandir($src);
-        foreach ($files as $file) {
-            if ($file === '.' || $file === '..') {
-                continue;
-            }
-
-            $srcPath = $src . '/' . $file;
-            $dstPath = $dst . '/' . $file;
-
-            if (is_dir($srcPath)) {
-                $this->copyDirectory($srcPath, $dstPath);
-            } else {
-                copy($srcPath, $dstPath);
-            }
-        }
-    }
-
-    /**
-     * Create ZIP archive
-     */
-    private function createZip($sourceDir, $zipPath)
-    {
-        $zip = new ZipArchive();
-        $result = $zip->open($zipPath, ZipArchive::CREATE | ZipArchive::OVERWRITE);
-
-        if ($result !== TRUE) {
-            throw new \Exception("Cannot create zip file: $zipPath");
-        }
-
-        $iterator = new \RecursiveIteratorIterator(
-            new \RecursiveDirectoryIterator($sourceDir),
-            \RecursiveIteratorIterator::LEAVES_ONLY
-        );
-
-        foreach ($iterator as $file) {
-            if (!$file->isDir()) {
-                $filePath = $file->getRealPath();
-                $relativePath = substr($filePath, strlen($sourceDir) + 1);
-                $zip->addFile($filePath, $relativePath);
-            }
-        }
-
-        $zip->close();
-    }
-
-    /**
-     * Delete directory recursively
-     */
-    private function deleteDirectory($dir)
-    {
-        if (!is_dir($dir)) {
-            return;
-        }
-
-        $files = scandir($dir);
-        foreach ($files as $file) {
-            if ($file === '.' || $file === '..') {
-                continue;
-            }
-
-            $path = $dir . '/' . $file;
-            if (is_dir($path)) {
-                $this->deleteDirectory($path);
-            } else {
-                unlink($path);
-            }
-        }
-        rmdir($dir);
+        return redirect()->back()->with('flash', [
+            'type' => 'error',
+            'message' => 'Backup tự động trong ứng dụng đã tạm dừng vì đã chuyển sang backup về NAS. Xem trạng thái ở trang "Backup thủ công".',
+        ]);
     }
 }

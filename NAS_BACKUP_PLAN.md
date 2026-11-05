@@ -209,7 +209,7 @@ Mục tiêu: thêm uploads vào đường ống đã chạy ổn. Chỉ đọc n
 - (a) Xóa file ở app thì file vẫn còn trên NAS. ✓ (b) Sửa file ở app thì NAS cập nhật. ✓ (c) Sửa file ở app rồi qua đêm: bản cũ còn trong snapshot (chỉ đúng với file đã tồn tại từ trước snapshot gần nhất).
 - (d) Restore drill của Slice 2 mở được vài file uploads (ảnh, PDF, Excel) từ NAS, từ snapshot và từ ổ rời. Khi khôi phục nhớ loại thư mục `.rsync-partial`.
 
-### Slice 4: App (phạm vi chưa chốt, xem câu hỏi mở số 1)
+### Slice 4: App (phần bắt buộc đã làm; phần theo hướng chưa chốt, xem câu hỏi mở số 1)
 
 Danh sách lỗi đã xác nhận trong code hiện tại:
 
@@ -230,16 +230,26 @@ Danh sách lỗi đã xác nhận trong code hiện tại:
 | 13 | Không có test nào cho backup; `exec()` gọi trực tiếp nên khó test; `phpunit.xml` đã comment DB test | `tests/` |
 | 14 | Log không xoay vòng: một dòng "Auto backup command started" mỗi phút | `AutoBackupCommand.php:39`, `routes/console.php:16` |
 
-**Bắt buộc làm dù chọn hướng nào:**
-- [ ] Nút "Backup thủ công" chỉ tải DB + `.env` (quyết định 9). Có khóa chống bấm trùng, thư mục tạm có hậu tố ngẫu nhiên, dọn dẹp trong `finally`, bắt `\Throwable`. Gộp thành một nơi tạo zip thay vì hai bản sao.
-- [ ] Ẩn Google Drive **và** tắt `google_drive_enabled` / `is_active` trong dữ liệu config cũ (ẩn UI chưa đủ, config cũ vẫn upload và xóa file trong thư mục Drive).
-- [ ] Trang backup hiện: bản DB đã hoàn tất mới nhất trong `ready/`, **heartbeat của NAS** (đọc mtime của `/var/lib/nasbackup-hb/db` và `up`), cảnh báo quá hạn, và đúng trạng thái thành công/thất bại (truy vấn `status='success'` riêng; hiển thị flash thật).
+**Bắt buộc làm dù chọn hướng nào** (làm 2026-11-05; mã chưa triển khai lên production, xem "Triển khai" bên dưới):
+- [x] Nút "Backup thủ công" chỉ tải DB + `.env` (quyết định 9). `ManualBackupService` là **nơi duy nhất** tạo zip (đã xóa bản sao riêng trong `BackupController`, 523 xuống 363 dòng): thư mục tạm có hậu tố ngẫu nhiên; `Cache::lock` chống chạy đồng thời (hiện thông báo "đang có backup khác chạy"); mật khẩu DB qua file cấu hình quyền 0600 trong thư mục tạm, không nằm trên dòng lệnh; kiểm dòng `-- Dump completed` và kết quả `$zip->close()`, mở lại zip kiểm tính hợp lệ; dọn trong `finally` (việc dọn không bao giờ ném lỗi); bắt `\Throwable`; tự dọn file tạm cũ hơn 2 giờ do tiến trình bị kill để lại. Thay `env()` bằng `config('database...')`.
+- [x] Ẩn Google Drive **và** tắt dữ liệu cũ: migration `2026_11_05_100000_disable_legacy_app_backup_configurations` đặt `is_active=0, google_drive_enabled=0` cho mọi cấu hình (token Drive được **giữ nguyên**, chưa xóa); thêm hai cờ trong `config/backup.php`, đều tắt mặc định: `BACKUP_GOOGLE_DRIVE_ENABLED` (giao diện ẩn; server luôn lưu `google_drive_enabled=false`; `AutoBackupService` không upload hay xóa trên Drive) và `BACKUP_APP_ENABLED` (không tạo, không kích hoạt, không chạy tay được cấu hình; `backup:run-scheduled` không còn được lên lịch mỗi phút nên hết dòng log mỗi phút).
+- [x] Trang backup hiện: bản DB hoàn tất mới nhất trong `ready/`, **heartbeat của NAS** (`db` và `up`), số bản đang giữ, và cảnh báo khi quá 180 phút (`BackupStatusService`; mức `ok`/`error`/`unknown`); trang cấu hình hiển thị thông báo **thật** từ server thay cho toast "thành công" viết cứng; "Thành công gần nhất" chỉ tính log `success`. Lỗi đã biết còn lại: trang chỉ xét vài log gần nhất của mỗi cấu hình (server giới hạn 3 log), nên có thể hiện "Chưa có" dù từng có bản thành công cũ hơn; chấp nhận vì trang này không còn là nơi theo dõi chính.
+
+**Kiểm chứng đã làm:** 34 test PHPUnit không cần DB (`tests/Unit/ManualBackupServiceTest`, `BackupStatusServiceTest`, `BackupControllerTest`), kiểm bằng cách cố ý phá code 9 chỗ (bỏ chmod 0600, không nhả khóa, bỏ kiểm dump cụt, đưa mật khẩu lên dòng lệnh, không dọn thư mục tạm, cho kích hoạt khi đang tắt, bỏ chặn chạy tay, `is_active` lưu nguyên chuỗi, không xóa file sau khi gửi): test đều bắt được. `vite build` thành công. Migration thử trên MariaDB 10.11 với schema do chính các migration tạo và dữ liệu mẫu: cấu hình bị tắt, token còn nguyên. **Chưa làm:** thử trên production, bấm nút thật trên trình duyệt, xem giao diện (chưa mở trình duyệt để nhìn); mysqldump thật cũng chưa chạy qua `ManualBackupService` (test dùng `Process::fake`).
+
+**Triển khai lên production (chưa làm)**, theo thứ tự:
+1. VPS: lấy mã mới, `php artisan migrate --force` (**tắt mọi cấu hình backup cũ**), build giao diện như quy trình deploy hiện có.
+2. VPS: cấp quyền liệt kê thư mục `ready/` cho người chạy PHP (không cấp quyền đọc nội dung vì file trong đó chứa `.env`): `setfacl -m u:www-data:rx /var/backups/purchasing/ready`; kiểm: `sudo -u www-data ls /var/backups/purchasing/ready | tail -2`. Chưa cấp thì trang hiện mức `unknown` kèm đúng lệnh này.
+3. Kiểm trên trình duyệt (tài khoản Quản trị): trang Backup hiện "Bình thường", bản DB mới nhất không quá 1 giờ, hai heartbeat dưới 1 giờ; bấm "Tải backup" nhận được zip gồm `database.sql` và `.env`; trên VPS `ls storage/app/backups` không còn file/thư mục tạm; `ps` lúc đang dump không thấy mật khẩu.
+4. Thử cảnh báo: khi NAS ngừng kéo quá 180 phút (hoặc đặt `BACKUP_STALE_MINUTES=1` tạm thời) trang phải hiện "Cần chú ý" kèm lý do.
 
 **Chỉ nếu app vẫn là nơi tạo backup (hướng "app tạo"):** sửa các lỗi 1, 2, 3, 5, 6, 10; ghi zip đúng thứ tự hợp đồng vào `ready/`; chạy thủ công qua Job (`$timeout` lớn hơn thời gian chạy và nhỏ hơn `retry_after`, queue riêng để không chặn mail); tách lớp chạy lệnh để test được; thêm test PHPUnit cho thứ tự ghi file, trạng thái khi mysqldump lỗi, và chống chạy trùng. Chạy song song với script ở Slice 1 một thời gian (tên file khác nhau) và đối chiếu.
 
 **Hướng "script vĩnh viễn, app chỉ hiển thị":** bỏ việc tạo backup khỏi app; xóa `AutoBackupService`/cấu hình lịch/Drive sau khi đã chuyển đổi; các lỗi 1, 2, 3, 5, 6, 10, 11, 13 không còn áp dụng.
 
-**Xong khi:** bấm nút thủ công không bị timeout và trang hiện đúng trạng thái, kể cả khi NAS ngừng kéo (heartbeat cũ thì trang phải cảnh báo).
+**Xong khi:** bấm nút thủ công không bị timeout và trang hiện đúng trạng thái, kể cả khi NAS ngừng kéo (heartbeat cũ thì trang phải cảnh báo). *Trạng thái: logic đã kiểm bằng test; chưa kiểm trên production (xem "Triển khai" ở trên).*
+
+**Hướng hiện tại:** mặc định `BACKUP_APP_ENABLED=false` nghĩa là đang đi theo hướng "script vĩnh viễn, app chỉ hiển thị", nhưng chưa xóa code (`AutoBackupService`, `GoogleDriveService`, giao diện cấu hình): việc xóa là Slice 5-6 và chỉ làm khi câu hỏi mở số 1 được chốt. Các lỗi 1, 2, 5, 10, 11, 12, 13 trong bảng trên vẫn còn trong code đó, không ảnh hưởng gì khi cờ tắt.
 
 ### Slice 5: Chuyển đổi và dọn dẹp
 

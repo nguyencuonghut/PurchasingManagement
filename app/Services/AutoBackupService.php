@@ -78,7 +78,8 @@ class AutoBackupService
 
             // 5. Upload lên Google Drive nếu được cấu hình
             $googleDriveFileId = null;
-            if ($config->google_drive_enabled && $config->google_drive_config) {
+            // Google Drive đã ngừng dùng (config/backup.php): cấu hình cũ còn cờ bật cũng không được upload/xóa trên Drive
+            if (config('backup.google_drive_enabled') && $config->google_drive_enabled && $config->google_drive_config) {
                 Log::info("Uploading to Google Drive for auto backup", ['log_id' => $log->id]);
 
                 if ($this->googleDriveService->authenticate($config->google_drive_config)) {
@@ -135,7 +136,7 @@ class AutoBackupService
             }
 
             // 10. Dọn dẹp backup cũ trên Google Drive
-            if ($config->google_drive_enabled && $googleDriveFileId) {
+            if (config('backup.google_drive_enabled') && $config->google_drive_enabled && $googleDriveFileId) {
                 $this->cleanupOldBackups($config);
             }
 

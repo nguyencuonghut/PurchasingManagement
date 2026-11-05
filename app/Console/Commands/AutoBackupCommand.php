@@ -35,6 +35,13 @@ class AutoBackupCommand extends Command
      */
     public function handle(): int
     {
+        // Backup tự động trong ứng dụng đã được thay bằng script + NAS (config/backup.php)
+        if (! config('backup.app_backup_enabled')) {
+            $this->warn('Backup tự động trong ứng dụng đang tắt (BACKUP_APP_ENABLED=false), không chạy gì.');
+
+            return Command::SUCCESS;
+        }
+
         $this->info('🚀 Bắt đầu kiểm tra backup tự động...');
         Log::info('Auto backup command started');
 
