@@ -76,7 +76,12 @@ class SupplierSelectionReportController extends Controller
         } elseif ($roleName === 'Kế toán') {
             $query->where('status', ReportStatus::DIRECTOR_APPROVED);
         } elseif ($roleName === 'Admin Thu Mua') {
-            $query->where('adm_id', $user->id);
+            // Thấy phiếu được giao cho mình, và LUÔN thấy phiếu do chính mình tạo (kể cả khi chọn Admin Thu Mua khác);
+            // nếu không, người tạo không còn thấy phiếu draft của mình nên không gửi duyệt được.
+            $query->where(function ($q) use ($user) {
+                $q->where('adm_id', $user->id)
+                  ->orWhere('creator_id', $user->id);
+            });
         }
 
         // Handle search
